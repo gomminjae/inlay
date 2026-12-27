@@ -23,11 +23,12 @@ jobs:
   browser:
     name: SwiftUI and UIKit browser tests (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # Playwright builds and starts every selected preview before running its tests.
+        group: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -62,6 +63,7 @@ jobs:
           npx playwright install --with-deps --no-shell chromium
       - name: Run browser smoke tests
         working-directory: tests/browser
+        timeout-minutes: 32
         env:
           DEBUG: pw:webserver
           PILOTCLAW_BROWSER_GROUP: ${{ matrix.group }}
