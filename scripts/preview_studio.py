@@ -329,6 +329,12 @@ class PagesSite:
     base_url: str
 
 
+@dataclass
+class PagesPreview:
+    path: str
+    published_index: bytes | None = None
+
+
 def github_pages_site(repository):
     if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repository):
         raise PreviewError("Use --pages OWNER/REPO for a GitHub Pages repository.")
@@ -391,16 +397,36 @@ def publish_to_pages(site, export):
             destination = parent / export.name
             if parent.is_symlink() or destination.is_symlink():
                 raise PreviewError("The GitHub Pages preview folder cannot be a symbolic link.")
-            if (destination / "index.html").is_file():
+            index = destination / "index.html"
+            if index.is_symlink():
+                raise PreviewError("The GitHub Pages preview index cannot be a symbolic link.")
+            if index.is_file():
                 # A previous push may have succeeded before Studio received the response.
-                return
+                return index.read_bytes()
             parent.mkdir(exist_ok=True)
             shutil.copytree(export, destination, symlinks=True)
+            published_index = index.read_bytes()
             pages_git(checkout, "add", "--force", "--", destination.relative_to(checkout).as_posix())
             pages_git(checkout, "commit", "-m", f"Publish Inlay preview {export.name}")
             pages_git(checkout, "push", "origin", f"HEAD:refs/heads/{site.branch}")
+            return published_index
     except OSError as error:
         raise PreviewError(f"Could not prepare the GitHub Pages export. {error}") from error
+
+
+def public_preview_ready(url, published_index):
+    try:
+        result = subprocess.run(
+            [
+                "curl", "--disable", "--fail", "--silent", "--proto", "=https",
+                "--max-time", "5", "--max-filesize", str(max(1, len(published_index))),
+                "--header", "Cache-Control: no-cache", "--write-out", "\n%{http_code}", "--", url,
+            ],
+            capture_output=True, timeout=7, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout == published_index + b"\n200"
 
 
 class PreviewFiles(SimpleHTTPRequestHandler):
@@ -471,8 +497,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
         serve()
 
     def do_POST(self):
-        publish = re.fullmatch(r"/api/previews/([a-f0-9]{32})/publish", self.path)
-        if self.path not in ("/api/previews", "/api/xcode/targets") and not publish:
+        publication = re.fullmatch(r"/api/previews/([a-f0-9]{32})/(publish|publication)", self.path)
+        if self.path not in ("/api/previews", "/api/xcode/targets") and not publication:
             self.send_error(404)
             return
         local_host = f"{HOST}:{self.server.server_port}"
@@ -492,8 +518,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         except ValueError:
             self.reply(400, error="Send a valid JSON request.")
             return
-        if publish:
-            self.publish_preview(publish.group(1))
+        if publication:
+            preview_id, action = publication.groups()
+            if action == "publish":
+                self.publish_preview(preview_id)
+            else:
+                self.check_publication(preview_id)
             return
         if self.path == "/api/xcode/targets":
             try:
@@ -544,7 +574,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     export_source(self.executable, swift_source(value), destination)
             pages = {}
             if self.pages:
-                self.pages_previews[preview_id] = path
+                self.pages_previews[preview_id] = PagesPreview(path)
                 pages = {
                     "pages_repository": self.pages.repository,
                     "pages_branch": self.pages.branch,
@@ -565,21 +595,36 @@ class StudioHandler(SimpleHTTPRequestHandler):
         )
 
     def publish_preview(self, preview_id):
-        path = self.pages_previews.get(preview_id)
-        if not self.pages or path is None:
+        preview = self.pages_previews.get(preview_id)
+        if not self.pages or preview is None:
             self.reply(404, error="Build this preview in the current Studio session before publishing it.")
             return
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="Wait for the current build or publication to finish.")
             return
         try:
-            publish_to_pages(self.pages, self.output / preview_id)
+            preview.published_index = publish_to_pages(self.pages, self.output / preview_id)
         except PreviewError as error:
             self.reply(422, error=str(error))
             return
         finally:
             self.build_lock.release()
-        self.reply(200, embed_url=self.pages.base_url + path)
+        self.reply(
+            200,
+            embed_url=self.pages.base_url + preview.path,
+            status_url=f"/api/previews/{preview_id}/publication",
+        )
+
+    def check_publication(self, preview_id):
+        preview = self.pages_previews.get(preview_id)
+        if not self.pages or preview is None or preview.published_index is None:
+            self.reply(404, error="Publish this preview before checking its public link.")
+            return
+        url = self.pages.base_url + preview.path
+        if public_preview_ready(url, preview.published_index):
+            self.reply(200, ready=True, embed_url=url)
+        else:
+            self.reply(200, ready=False)
 
     def reply(self, status, **data):
         body = json.dumps(data).encode()

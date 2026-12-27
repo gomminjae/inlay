@@ -1,7 +1,7 @@
 from argparse import ArgumentTypeError
 import json
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -18,6 +18,7 @@ from scripts.preview_studio import (
     github_repo_url,
     github_pages_site,
     https_base,
+    public_preview_ready,
     publish_to_pages,
     stage_source,
     xcode_targets,
@@ -133,6 +134,26 @@ class PreviewSourceTests(unittest.TestCase):
             with patch("scripts.preview_studio.run_project_command", return_value=json.dumps(site | overrides)):
                 with self.assertRaisesRegex(PreviewError, "public GitHub Pages site"):
                     github_pages_site("example/project")
+
+    def test_public_preview_requires_the_deployed_index(self):
+        url = "https://example.github.io/project/inlay-previews/export/"
+        index = b"<!doctype html><title>Preview</title>"
+        for code, response, ready in (
+            (22, b"\n404", False),
+            (0, b"<!doctype html><title>Site fallback</title>\n200", False),
+            (0, index + b"\n302", False),
+            (0, index + b"\n200", True),
+        ):
+            with self.subTest(code=code, response=response):
+                result = CompletedProcess([], code, response, b"")
+                with patch("scripts.preview_studio.subprocess.run", return_value=result) as run:
+                    self.assertEqual(public_preview_ready(url, index), ready)
+                self.assertEqual(run.call_args.args[0][-2:], ["--", url])
+                self.assertEqual(run.call_args.kwargs["timeout"], 7)
+
+    def test_public_preview_remains_pending_on_connection_error(self):
+        with patch("scripts.preview_studio.subprocess.run", side_effect=TimeoutExpired("curl", 7)):
+            self.assertFalse(public_preview_ready("https://example.github.io/preview/index.html", b"index"))
 
     def test_pages_publish_refuses_symlinks_in_export(self):
         site = PagesSite("example/project", "gh-pages", "/", "https://example.github.io/project/inlay-previews/")

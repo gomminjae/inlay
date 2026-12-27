@@ -30,6 +30,7 @@ const share = document.getElementById("share");
 const embed = document.getElementById("embed");
 const previewLink = document.getElementById("preview-link");
 const publish = document.getElementById("publish");
+const checkPublicLink = document.getElementById("check-public-link");
 const published = document.getElementById("published");
 const open = document.getElementById("open");
 const frame = document.getElementById("preview");
@@ -38,6 +39,7 @@ const hosting = document.getElementById("hosting");
 const folder = document.getElementById("folder");
 const copyStatus = document.getElementById("copy-status");
 let working = false;
+let publication;
 
 function loadExample() {
   source.value = example;
@@ -139,31 +141,64 @@ function setEmbed(url, isExpo) {
   copyStatus.textContent = "";
 }
 
+async function publicationRequest(url) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+async function checkPublication(current) {
+  checkPublicLink.hidden = true;
+  hosting.textContent = "Waiting for the GitHub Pages link. Copy link still copies the local address.";
+  const deadline = performance.now() + 60_000;
+  while (current === publication) {
+    try {
+      const result = await publicationRequest(current.statusURL);
+      if (current !== publication) return;
+      if (result.ready) {
+        setEmbed(result.embed_url, current.isExpo);
+        published.href = previewLink.value;
+        published.hidden = false;
+        hosting.textContent = "The public preview is ready to share.";
+        return;
+      }
+    } catch {
+      break;
+    }
+    if (performance.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+  }
+  if (current === publication) {
+    hosting.textContent = "The public link hasn’t been confirmed yet. Check again when GitHub Pages finishes deploying.";
+    checkPublicLink.hidden = false;
+  }
+}
+
+checkPublicLink.addEventListener("click", () => checkPublication(publication));
+
 async function publishPreview(url, isExpo) {
   if (working) return;
   setWorking(true);
   error.hidden = true;
   hosting.textContent = "Pushing this preview to GitHub Pages…";
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    setEmbed(result.embed_url, isExpo);
-    published.href = previewURL(result.embed_url, isExpo);
-    published.hidden = false;
+    const result = await publicationRequest(url);
+    publication = { statusURL: result.status_url, isExpo };
     publish.hidden = true;
-    hosting.textContent = "GitHub Pages is deploying the preview. The public embed will load once deployment finishes.";
   } catch (failure) {
     hosting.textContent = "Publishing failed. Your local preview is still available.";
     error.textContent = failure.message;
     error.hidden = false;
+    return;
   } finally {
     setWorking(false);
   }
+  await checkPublication(publication);
 }
 
 function showPreview(result, isExpo) {
@@ -173,11 +208,13 @@ function showPreview(result, isExpo) {
   open.href = frame.src;
 
   setEmbed(result.embed_url, isExpo);
+  publication = undefined;
+  checkPublicLink.hidden = true;
   published.hidden = true;
   publish.hidden = !result.publish_url;
   publish.onclick = result.publish_url ? () => publishPreview(result.publish_url, isExpo) : null;
   if (result.pages_repository) {
-    hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public iframe.`;
+    hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public link.`;
   } else {
     hosting.textContent = result.local_only
       ? "This code points to your local preview. Set an HTTPS base URL and host the export to share it."

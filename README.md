@@ -66,7 +66,7 @@ Sign in with `gh auth login`, configure your Git commit identity, and start Stud
 inlay studio --pages owner/preview-site
 ```
 
-Build a Swift or Expo preview and select **Publish to GitHub Pages**. Studio adds that export to `inlay-previews/` on the publishing branch and switches the embed code to its public URL. Copy the iframe code or use **Open public preview** once GitHub Pages finishes deploying.
+Build a Swift, Xcode, or Expo preview and select **Publish to GitHub Pages**. Studio adds the export to `inlay-previews/` on the publishing branch. When the deployed preview is available, Studio updates **Copy link** and **Copy embed code** to use the public URL. If deployment takes longer, select **Check public link** to check again.
 
 GitHub accepts files up to 100 MiB and GitHub Pages limits published sites to 1 GB. For larger exports, use `--base-url` with another static host. [GitHub file limits](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) · [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 

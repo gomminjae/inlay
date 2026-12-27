@@ -82,3 +82,59 @@ test("runs a workspace app with dependencies in another Xcode project", async ({
   await expect(preview.getByText("Score 1", { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("studio-workspace.png"), fullPage: true });
 });
+
+test("keeps the local link until GitHub Pages serves the preview", async ({ page, baseURL }) => {
+  const id = "a".repeat(32);
+  const previewURL = new URL("/preview/index.html", baseURL).href;
+  const publicURL = `https://example.github.io/site/inlay-previews/${id}/index.html`;
+  const publishPath = `/api/previews/${id}/publish`;
+  const statusPath = `/api/previews/${id}/publication`;
+  let pushes = 0;
+  let checks = 0;
+
+  await page.route("**/api/previews", (route) => route.fulfill({
+    status: 201,
+    json: {
+      preview_url: previewURL,
+      embed_url: previewURL,
+      local_only: true,
+      folder: "/tmp/preview",
+      pages_repository: "example/site",
+      pages_branch: "gh-pages",
+      publish_url: publishPath,
+    },
+  }));
+  await page.route(`**${publishPath}`, (route) => {
+    pushes += 1;
+    return route.fulfill({ json: { embed_url: publicURL, status_url: statusPath } });
+  });
+  await page.route(`**${statusPath}`, (route) => {
+    checks += 1;
+    if (checks === 1) return route.fulfill({ json: { ready: false } });
+    if (checks === 2) return route.fulfill({ status: 502, json: { error: "Status unavailable" } });
+    return route.fulfill({ json: { ready: true, embed_url: publicURL } });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Build preview", exact: true }).click();
+  const link = page.getByLabel("Preview link", { exact: true });
+  const embed = page.getByLabel("Embed code", { exact: true });
+  const publicLink = page.getByRole("link", { name: "Open public preview" });
+  const localPreview = `${previewURL}?width=390&height=560`;
+  await expect(link).toHaveValue(localPreview);
+  await page.getByRole("button", { name: "Publish to GitHub Pages" }).click();
+  await expect(page.getByText("Waiting for the GitHub Pages link", { exact: false })).toBeVisible();
+  await expect(publicLink).toBeHidden();
+  const retry = page.getByRole("button", { name: "Check public link" });
+  await expect(retry).toBeVisible();
+  await expect(link).toHaveValue(localPreview);
+
+  await retry.click();
+  await expect(publicLink).toBeVisible();
+  const publicPreview = `${publicURL}?width=390&height=560`;
+  await expect(publicLink).toHaveAttribute("href", publicPreview);
+  await expect(link).toHaveValue(publicPreview);
+  expect(await embed.inputValue()).toContain(publicURL);
+  expect(pushes).toBe(1);
+  expect(checks).toBe(3);
+});
