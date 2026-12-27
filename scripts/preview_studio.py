@@ -3,8 +3,9 @@
 import argparse
 import base64
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
+from hashlib import sha256
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -469,11 +470,22 @@ class PagesSite:
 
 
 @dataclass(frozen=True)
+class PublishedPage:
+    size: int
+    digest: bytes
+
+    @classmethod
+    def from_bytes(cls, content):
+        return cls(len(content), sha256(content).digest())
+
+
+@dataclass(frozen=True)
 class PagesPreview:
     site: Optional[PagesSite]
     path: str
-    published_index: Optional[bytes] = None
+    expo_routes: tuple[str, ...] = ()
     expo_draft: Optional[ExpoDraft] = None
+    published_pages: Optional[dict[str, PublishedPage]] = None
 
 
 def github_api(endpoint, description, *, method="GET", payload=None):
@@ -605,7 +617,18 @@ def pages_git(directory, *arguments):
     )
 
 
-def publish_to_pages(site, export):
+def read_published_pages(directory, routes):
+    directory = directory.resolve()
+    pages = {}
+    for route in ("", *routes):
+        index = directory / unquote(route) / "index.html"
+        if index.is_symlink() or not index.is_file() or not index.resolve().is_relative_to(directory):
+            raise PreviewError(f"The published preview is missing a regular index.html for /{unquote(route)}.")
+        pages[route] = PublishedPage.from_bytes(index.read_bytes())
+    return pages
+
+
+def publish_to_pages(site, export, *, routes=()):
     if github_pages_site(site.repository) != site:
         raise PreviewError("The GitHub Pages settings changed. Reconnect the repository and rebuild the preview.")
     if export.is_symlink() or not (export / "index.html").is_file():
@@ -647,31 +670,35 @@ def publish_to_pages(site, export):
                 raise PreviewError("The GitHub Pages preview index cannot be a symbolic link.")
             if index.is_file():
                 # A previous push may have succeeded before Studio received the response.
-                return index.read_bytes()
+                return read_published_pages(destination, routes)
             parent.mkdir(exist_ok=True)
             shutil.copytree(export, destination, symlinks=True)
-            published_index = index.read_bytes()
+            published_pages = read_published_pages(destination, routes)
             pages_git(checkout, "add", "--force", "--", destination.relative_to(checkout).as_posix())
             pages_git(checkout, "commit", "-m", f"Publish Inlay preview {export.name}")
             pages_git(checkout, "push", "origin", f"HEAD:refs/heads/{site.branch}")
-            return published_index
+            return published_pages
     except OSError as error:
         raise PreviewError(f"Could not prepare the GitHub Pages export. {error}") from error
 
 
-def public_preview_ready(url, published_index):
+def public_preview_ready(url, page):
     try:
         result = subprocess.run(
             [
                 "curl", "--disable", "--fail", "--silent", "--proto", "=https",
-                "--max-time", "5", "--max-filesize", str(max(1, len(published_index))),
+                "--max-time", "5", "--max-filesize", str(max(1, page.size)),
                 "--header", "Cache-Control: no-cache", "--write-out", "\n%{http_code}", "--", url,
             ],
             capture_output=True, timeout=7, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return result.returncode == 0 and result.stdout == published_index + b"\n200"
+    return (
+        result.returncode == 0 and result.stdout.endswith(b"\n200")
+        and len(result.stdout) == page.size + 4
+        and PublishedPage.from_bytes(memoryview(result.stdout)[:-4]) == page
+    )
 
 
 class PreviewFiles(SimpleHTTPRequestHandler):
@@ -796,7 +823,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if action == "publish":
                 self.publish_preview(preview_id, payload.get("pagesRepository", ""))
             else:
-                self.check_publication(preview_id)
+                self.check_publication(preview_id, payload.get("route", ""))
             return
         if pages_setup:
             if self.pages is not None or self.public_base is not None:
@@ -890,7 +917,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     export_source(self.executable, swift_source(value), destination, swift_build=self.swift_build)
             pages = {}
             if site or self.public_base is None:
-                self.pages_previews[preview_id] = PagesPreview(site, path, expo_draft=expo_draft)
+                self.pages_previews[preview_id] = PagesPreview(
+                    site, path, expo_routes=tuple(page["path"] for page in expo_pages), expo_draft=expo_draft,
+                )
                 pages["publish_url"] = f"/api/previews/{preview_id}/publish"
                 if site:
                     pages.update(pages_repository=site.repository, pages_branch=site.branch)
@@ -933,12 +962,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 site = selected
             if site is None:
                 raise PreviewError("Choose or create a GitHub Pages site before publishing this preview.")
-            if preview.published_index is None:
+            if preview.published_pages is None:
                 export = self.output / preview_id
                 if preview.expo_draft is not None:
                     export = preview.expo_draft.for_pages(preview_id, site.mount_path + preview_id)
-                index = publish_to_pages(site, export)
-                self.pages_previews[preview_id] = PagesPreview(site, preview.path, index)
+                pages = publish_to_pages(site, export, routes=preview.expo_routes)
+                self.pages_previews[preview_id] = replace(preview, site=site, expo_draft=None, published_pages=pages)
                 if preview.expo_draft is not None:
                     shutil.rmtree(preview.expo_draft.directory, ignore_errors=True)
         except PreviewError as error:
@@ -955,13 +984,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
             status_url=f"/api/previews/{preview_id}/publication",
         )
 
-    def check_publication(self, preview_id):
+    def check_publication(self, preview_id, route):
         preview = self.pages_previews.get(preview_id)
-        if preview is None or preview.site is None or preview.published_index is None:
+        if preview is None or preview.site is None or preview.published_pages is None:
             self.reply(404, error="Publish this preview before checking its public link.")
             return
-        url = preview.site.base_url + preview.path
-        if public_preview_ready(url, preview.published_index):
+        if not isinstance(route, str) or route not in preview.published_pages:
+            self.reply(404, error="Choose a page that was included in this preview.")
+            return
+        url = preview.site.base_url + preview.path + route
+        if public_preview_ready(url, preview.published_pages[route]):
             self.reply(200, ready=True, embed_url=url)
         else:
             self.reply(200, ready=False)

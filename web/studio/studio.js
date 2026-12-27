@@ -172,9 +172,11 @@ function setEmbed(url, isExpo) {
 }
 
 function updatePreviewLinks(preview) {
-  const url = new URL(expoPage.value, preview.shareURL);
-  setEmbed(url, preview.isExpo);
-  if (!published.hidden) published.href = previewLink.value;
+  const route = expoPage.value;
+  const publicURL = publication?.preview === preview ? publication.readyLinks.get(route) : undefined;
+  setEmbed(publicURL ?? new URL(route, preview.shareURL), preview.isExpo);
+  published.hidden = !publicURL;
+  if (publicURL) published.href = previewLink.value;
 }
 
 function showPreviewPage(preview) {
@@ -184,7 +186,10 @@ function showPreviewPage(preview) {
   updatePreviewLinks(preview);
 }
 
-expoPage.addEventListener("change", () => showPreviewPage(currentPreview));
+expoPage.addEventListener("change", () => {
+  showPreviewPage(currentPreview);
+  if (publication?.preview === currentPreview) checkPublication(publication);
+});
 
 async function postJSON(url, body = {}) {
   const response = await fetch(url, {
@@ -258,16 +263,23 @@ createPagesSite.addEventListener("click", async () => {
 });
 
 async function checkPublication(current) {
+  const route = expoPage.value;
+  const check = Symbol();
+  current.check = check;
+  const isCurrent = () => publication === current && current.check === check;
   checkPublicLink.hidden = true;
+  if (current.readyLinks.has(route)) {
+    hosting.textContent = "The public preview is ready to share.";
+    return;
+  }
   hosting.textContent = "Waiting for the GitHub Pages link. Copy link still copies the local address.";
   const deadline = performance.now() + 60_000;
-  while (current === publication) {
+  while (isCurrent()) {
     try {
-      const result = await postJSON(current.statusURL);
-      if (current !== publication) return;
+      const result = await postJSON(current.statusURL, { route });
+      if (!isCurrent()) return;
       if (result.ready) {
-        current.preview.shareURL = result.embed_url;
-        published.hidden = false;
+        current.readyLinks.set(route, result.embed_url);
         updatePreviewLinks(current.preview);
         hosting.textContent = "The public preview is ready to share.";
         return;
@@ -278,7 +290,7 @@ async function checkPublication(current) {
     if (performance.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 3_000));
   }
-  if (current === publication) {
+  if (isCurrent()) {
     hosting.textContent = "The public link hasn’t been confirmed yet. Check again when GitHub Pages finishes deploying.";
     checkPublicLink.hidden = false;
   }
@@ -301,7 +313,7 @@ async function publishPreview(result, preview) {
     : "Pushing this preview to GitHub Pages…";
   try {
     const { status_url } = await postJSON(result.publish_url, { pagesRepository: repository });
-    publication = { statusURL: status_url, preview };
+    publication = { statusURL: status_url, preview, readyLinks: new Map() };
     publish.hidden = true;
   } catch (failure) {
     hosting.textContent = "Publishing failed. Your local preview is still available.";

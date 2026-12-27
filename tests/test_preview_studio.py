@@ -20,6 +20,7 @@ from scripts.preview_studio import (
     HOST,
     PreviewError,
     PreviewFiles,
+    PublishedPage,
     PagesSite,
     StudioHandler,
     SwiftBuildCache,
@@ -345,7 +346,8 @@ class PreviewSourceTests(unittest.TestCase):
             stack.enter_context(patch("scripts.preview_studio.github_pages_site", side_effect=sites.__getitem__))
             stage_project = stack.enter_context(patch("scripts.preview_studio.stage_github_expo", side_effect=stage))
             export_project = stack.enter_context(patch("scripts.preview_studio.publish_expo", side_effect=export))
-            push = stack.enter_context(patch("scripts.preview_studio.publish_to_pages", return_value=b"index"))
+            published_pages = {"": PublishedPage.from_bytes(b"index"), "story/": PublishedPage.from_bytes(b"story")}
+            push = stack.enter_context(patch("scripts.preview_studio.publish_to_pages", return_value=published_pages))
             ready = stack.enter_context(patch("scripts.preview_studio.public_preview_ready", return_value=True))
             with urlopen(studio + "/api/publishing", timeout=5) as response:
                 self.assertTrue(json.load(response)["select_repository"])
@@ -362,10 +364,17 @@ class PreviewSourceTests(unittest.TestCase):
                 with urlopen(f"{preview_origin}{base_path}/_expo/static/web/index.js", timeout=5) as response:
                     self.assertEqual(response.read().decode(), base_path)
                 published = post(preview["publish_url"])
-                push.assert_called_with(site, output / identifier)
+                push.assert_called_with(site, output / identifier, routes=("story/",))
                 public_url = f"{site.base_url}{identifier}/"
                 self.assertEqual(post(published["status_url"]), {"ready": True, "embed_url": public_url})
-                ready.assert_called_with(public_url, b"index")
+                ready.assert_called_with(public_url, published_pages[""])
+                ready.return_value = False
+                self.assertEqual(post(published["status_url"], route="story/"), {"ready": False})
+                ready.assert_called_with(public_url + "story/", published_pages["story/"])
+                with self.assertRaises(HTTPError) as response:
+                    post(published["status_url"], route="missing/")
+                self.assertEqual(response.exception.code, 404)
+                ready.return_value = True
 
             identifier = Path(local["folder"]).name
             draft = state[identifier].expo_draft
@@ -375,7 +384,7 @@ class PreviewSourceTests(unittest.TestCase):
             self.assertEqual(response.exception.code, 422)
             self.assertEqual(push.call_count, 2)
 
-            push.side_effect = [PreviewError("Git push failed."), b"late index"]
+            push.side_effect = [PreviewError("Git push failed."), published_pages]
             with self.assertRaises(HTTPError) as response:
                 post(local["publish_url"], pagesRepository=second.repository)
             self.assertEqual(response.exception.code, 422)
@@ -384,7 +393,7 @@ class PreviewSourceTests(unittest.TestCase):
             self.assertEqual((published_export / asset).read_text(), second.mount_path + identifier)
 
             published = post(local["publish_url"], pagesRepository=second.repository)
-            push.assert_called_with(second, published_export)
+            push.assert_called_with(second, published_export, routes=("story/",))
             self.assertEqual(published, post(local["publish_url"], pagesRepository=second.repository))
             self.assertEqual(push.call_count, 4)
             self.assertEqual(published["embed_url"], second.base_url + identifier + "/")
@@ -398,22 +407,23 @@ class PreviewSourceTests(unittest.TestCase):
     def test_public_preview_requires_the_deployed_index(self):
         url = "https://example.github.io/project/inlay-previews/export/"
         index = b"<!doctype html><title>Preview</title>"
+        expected = PublishedPage.from_bytes(index)
         for code, response, ready in (
             (22, b"\n404", False),
-            (0, b"<!doctype html><title>Site fallback</title>\n200", False),
+            (0, index.replace(b"Preview", b"Example") + b"\n200", False),
             (0, index + b"\n302", False),
             (0, index + b"\n200", True),
         ):
             with self.subTest(code=code, response=response):
                 result = CompletedProcess([], code, response, b"")
                 with patch("scripts.preview_studio.subprocess.run", return_value=result) as run:
-                    self.assertEqual(public_preview_ready(url, index), ready)
+                    self.assertEqual(public_preview_ready(url, expected), ready)
                 self.assertEqual(run.call_args.args[0][-2:], ["--", url])
                 self.assertEqual(run.call_args.kwargs["timeout"], 7)
 
     def test_public_preview_remains_pending_on_connection_error(self):
         with patch("scripts.preview_studio.subprocess.run", side_effect=TimeoutExpired("curl", 7)):
-            self.assertFalse(public_preview_ready("https://example.github.io/preview/index.html", b"index"))
+            self.assertFalse(public_preview_ready("https://example.github.io/preview/index.html", PublishedPage.from_bytes(b"index")))
 
     def test_pages_publish_refuses_symlinks_in_export(self):
         site = PagesSite("example/project", "gh-pages", "/", "https://example.github.io/project/inlay-previews/")
@@ -477,6 +487,11 @@ class PreviewSourceTests(unittest.TestCase):
             preview.mkdir()
             index = preview / "index.html"
             index.write_bytes(b"New preview")
+            story_index = preview / "story/한글/index.html"
+            story_index.parent.mkdir(parents=True)
+            story_index.write_bytes(b"New story")
+            routes = ("story/%ED%95%9C%EA%B8%80/",)
+            expected_pages = {"": PublishedPage.from_bytes(b"New preview"), routes[0]: PublishedPage.from_bytes(b"New story")}
             occupied = root / "occupied"
             occupied.mkdir()
             (occupied / "index.html").write_bytes(b"Another preview")
@@ -492,10 +507,11 @@ class PreviewSourceTests(unittest.TestCase):
             }
             with patch.dict(os.environ, settings), patch("scripts.preview_studio.github_pages_site", return_value=site), \
                     patch("scripts.preview_studio.pages_git", side_effect=checked_git):
-                self.assertEqual(publish_to_pages(site, preview), b"New preview")
+                self.assertEqual(publish_to_pages(site, preview, routes=routes), expected_pages)
                 commit = git(remote, "rev-parse", site.branch)
                 index.write_bytes(b"Different local preview")
-                self.assertEqual(publish_to_pages(site, preview), b"New preview")
+                story_index.write_bytes(b"Different local story")
+                self.assertEqual(publish_to_pages(site, preview, routes=routes), expected_pages)
                 with self.assertRaisesRegex(PreviewError, "preview folder cannot be a symbolic link"):
                     publish_to_pages(site, occupied)
                 self.assertEqual(git(remote, "rev-parse", site.branch), commit)
