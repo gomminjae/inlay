@@ -24,7 +24,7 @@ inlay setup
 inlay studio
 ```
 
-The Homebrew package includes both WebAssembly engines and the browser adapter. It runs from any directory. Homebrew 7 requires the explicit formula trust step.
+The Homebrew package includes precompiled Swift compatibility modules, both WebAssembly engines, and the browser adapter. It runs from any directory. Homebrew 7 requires the explicit formula trust step.
 
 ### From source
 
