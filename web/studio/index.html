@@ -46,7 +46,18 @@
       <div id="pages-fields" hidden>
         <label for="pages-repository">GitHub Pages repository (optional)</label>
         <input id="pages-repository" type="text" placeholder="owner/preview-site" spellcheck="false" autocapitalize="off" aria-describedby="pages-help">
-        <p id="pages-help" class="hint">Enter a repository with public GitHub Pages to publish a shareable link. Sign in with <code>gh auth login</code> first.</p>
+        <p id="pages-help" class="hint">Use an existing public Pages repository or create one below.</p>
+        <details id="pages-setup">
+          <summary>Set up a new Pages site</summary>
+          <p id="pages-account" class="hint" role="status"></p>
+          <button id="pages-account-retry" class="quiet" type="button" hidden>Check GitHub account</button>
+          <div id="new-pages-fields" hidden>
+            <label for="new-pages-name">New repository name</label>
+            <input id="new-pages-name" type="text" value="inlay-previews" maxlength="100" spellcheck="false" autocapitalize="off">
+            <button id="create-pages-site" type="button">Create public Pages site</button>
+          </div>
+          <p id="pages-setup-error" class="hint" role="alert" hidden></p>
+        </details>
       </div>
       <div class="actions">
         <button id="submit" type="submit">Build preview</button>

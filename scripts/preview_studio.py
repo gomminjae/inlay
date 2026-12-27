@@ -1,6 +1,7 @@
 """Author a standalone preview using the local export command."""
 
 import argparse
+import base64
 from dataclasses import dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -238,12 +239,13 @@ def expo_project(value):
     raise PreviewError("Enter the path to a local Expo project folder containing package.json.")
 
 
-def run_project_command(command, project, timeout, description, env):
+def run_project_command(command, project, timeout, description, env, *, input_text=None):
     try:
         result = subprocess.run(
             command,
             cwd=project,
             env={**os.environ, **env},
+            input=input_text,
             capture_output=True,
             text=True,
             errors="replace",
@@ -251,7 +253,7 @@ def run_project_command(command, project, timeout, description, env):
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise PreviewError(f"{description} timed out. Try building again.") from None
+        raise PreviewError(f"{description} timed out. Try again.") from None
     except FileNotFoundError:
         program = command[0]
         requirement = {"node": "Node.js", "npm": "Node.js", "gh": "GitHub CLI"}.get(program, program)
@@ -375,6 +377,30 @@ class PagesPreview:
     published_index: Optional[bytes] = None
 
 
+def github_api(endpoint, description, *, method="GET", payload=None):
+    command = ["gh", "api", "--hostname", "github.com", endpoint]
+    options = {}
+    if payload is not None:
+        command.extend(["--method", method, "--input", "-"])
+        options["input_text"] = json.dumps(payload)
+    raw = run_project_command(command, None, 30, description, {"GH_PROMPT_DISABLED": "1"}, **options)
+    try:
+        response = json.loads(raw)
+        if isinstance(response, dict):
+            return response
+    except ValueError:
+        pass
+    raise PreviewError(f"{description} returned an invalid response.")
+
+
+def github_account():
+    account = github_api("user", "Reading the signed-in GitHub account")
+    login = account.get("login")
+    if not isinstance(login, str) or not re.fullmatch(r"[a-zA-Z0-9-]+", login):
+        raise PreviewError("GitHub did not return a valid account name.")
+    return login
+
+
 def github_pages_site(repository):
     repository = repository.strip()
     if re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repository):
@@ -384,12 +410,8 @@ def github_pages_site(repository):
     except PreviewError:
         raise PreviewError("Enter a GitHub Pages repository as owner/repo or its GitHub URL.") from None
     repository = urlsplit(remote).path[1:].removesuffix(".git")
-    raw = run_project_command(
-        ["gh", "api", "--hostname", "github.com", f"repos/{repository}/pages"],
-        None, 30, "Reading GitHub Pages settings", {"GH_PROMPT_DISABLED": "1"},
-    )
+    config = github_api(f"repos/{repository}/pages", "Reading GitHub Pages settings")
     try:
-        config = json.loads(raw)
         source = config.get("source") or {}
         if (
             config.get("build_type") == "workflow" or not config.get("public")
@@ -401,6 +423,77 @@ def github_pages_site(repository):
     except (ValueError, TypeError, KeyError, AttributeError, argparse.ArgumentTypeError):
         raise PreviewError("GitHub Pages did not return a valid HTTPS site URL.") from None
     return PagesSite(repository, source["branch"], source["path"], f"{site_url}{PAGES_DIRECTORY}/")
+
+
+def create_pages_file(repository, branch, path, content):
+    endpoint = f"repos/{repository}/contents/{path}"
+    description = f"Creating {path} in {repository}"
+    try:
+        github_api(endpoint, description, method="PUT", payload={
+            "message": f"Initialize {path} for Inlay",
+            "content": base64.b64encode(content).decode("ascii"),
+            "branch": branch,
+        })
+    except PreviewError as error:
+        # A retry can find a file created before the previous response was lost.
+        try:
+            existing = github_api(f"{endpoint}?ref={quote(branch, safe='')}", f"Reading {path}")
+        except PreviewError:
+            raise error from None
+        if existing.get("type") != "file":
+            raise error
+
+
+def create_pages_site(name, expected_owner, created_repositories):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", name):
+        raise PreviewError("Use 1–100 letters, digits, periods, hyphens or underscores for the repository name.")
+    if name in (".", "..") or name.lower().endswith(".git"):
+        raise PreviewError("Choose a different repository name.")
+    owner = github_account()
+    if owner != expected_owner:
+        raise PreviewError("The GitHub account changed. Check the signed-in account and try again.")
+    repository = f"{owner}/{name}"
+    key = repository.lower()
+    if key not in created_repositories:
+        created = github_api("user/repos", "Creating the public repository", method="POST", payload={
+            "name": name,
+            "description": "Interactive previews published with Inlay",
+            "private": False,
+            "auto_init": True,
+        })
+        full_name = created.get("full_name")
+        branch = created.get("default_branch")
+        if (
+            not isinstance(full_name, str) or full_name.lower() != key or created.get("private") is not False
+            or not isinstance(branch, str) or not branch
+        ):
+            raise PreviewError("GitHub returned unexpected repository settings. Check your GitHub repositories.")
+        created_repositories[key] = (full_name, branch)
+    repository, branch = created_repositories[key]
+    try:
+        create_pages_file(repository, branch, ".nojekyll", b"\n")
+        create_pages_file(
+            repository, branch, "index.html",
+            b'<!doctype html><html lang="en"><meta charset="utf-8"><title>Inlay previews</title>'
+            b'<h1>Inlay previews</h1><p>Open an individual preview using its shared link.</p></html>\n',
+        )
+        try:
+            github_api(f"repos/{repository}/pages", "Enabling GitHub Pages", method="POST", payload={
+                "build_type": "legacy",
+                "source": {"branch": branch, "path": "/"},
+            })
+        except PreviewError as error:
+            try:
+                site = github_pages_site(repository)
+            except PreviewError:
+                raise error from None
+        else:
+            site = github_pages_site(repository)
+        if site.branch != branch or site.source_path != "/":
+            raise PreviewError("The GitHub Pages publishing source differs from this setup.")
+    except PreviewError as error:
+        raise PreviewError(f"{repository} was created. Select Create public Pages site again to retry.\n{error}") from error
+    return site
 
 
 def pages_git(directory, *arguments):
@@ -522,7 +615,7 @@ class PreviewFiles(SimpleHTTPRequestHandler):
 class StudioHandler(SimpleHTTPRequestHandler):
     def __init__(
         self, *args, executable, output, preview_origin, public_base, mount_path, build_lock, pages, pages_previews,
-        swift_build=None, **kwargs,
+        pages_creation, swift_build=None, **kwargs,
     ):
         self.executable = executable
         self.output = output
@@ -533,6 +626,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.pages = pages
         self.pages_previews = pages_previews
         self.swift_build = swift_build
+        self.pages_creation = pages_creation
         super().__init__(*args, directory=STUDIO, **kwargs)
 
     def do_GET(self):
@@ -557,7 +651,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         publication = re.fullmatch(r"/api/previews/([a-f0-9]{32})/(publish|publication)", self.path)
-        if self.path not in ("/api/previews", "/api/xcode/targets") and not publication:
+        pages_setup = self.path in ("/api/pages/account", "/api/pages/sites")
+        if self.path not in ("/api/previews", "/api/xcode/targets") and not (publication or pages_setup):
             self.send_error(404)
             return
         local_host = f"{HOST}:{self.server.server_port}"
@@ -584,6 +679,18 @@ class StudioHandler(SimpleHTTPRequestHandler):
             else:
                 self.check_publication(preview_id)
             return
+        if pages_setup:
+            if self.pages is not None or self.public_base is not None:
+                self.reply(409, error="Restart Studio without a preset hosting destination to create a Pages site.")
+                return
+            if self.path == "/api/pages/account":
+                try:
+                    self.reply(200, login=github_account())
+                except PreviewError as error:
+                    self.reply(422, error=str(error))
+            else:
+                self.setup_pages_site(payload)
+            return
         if self.path == "/api/xcode/targets":
             try:
                 self.reply(200, targets=xcode_targets(self.executable, payload.get("source")))
@@ -591,6 +698,18 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 self.reply(422, error=str(error))
             return
         self.build_preview(payload)
+
+    def setup_pages_site(self, payload):
+        if not self.build_lock.acquire(blocking=False):
+            self.reply(409, error="Wait for the current Studio operation to finish.")
+            return
+        try:
+            site = create_pages_site(payload.get("name"), payload.get("owner"), self.pages_creation)
+            self.reply(201, repository=site.repository)
+        except PreviewError as error:
+            self.reply(422, error=str(error))
+        finally:
+            self.build_lock.release()
 
     def build_preview(self, payload):
         try:
@@ -763,6 +882,7 @@ def main():
             pages=pages,
             pages_previews=pages_previews,
             swift_build=SwiftBuildCache(swift_directory),
+            pages_creation={},
         )
         with ThreadingHTTPServer((HOST, args.port), handler) as studio:
             threading.Thread(target=previews.serve_forever, daemon=True).start()

@@ -1,4 +1,5 @@
 from argparse import ArgumentTypeError
+from base64 import b64decode
 from contextlib import ExitStack
 from functools import partial
 from http.server import ThreadingHTTPServer
@@ -9,6 +10,7 @@ from tempfile import TemporaryDirectory
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from scripts.preview_studio import (
@@ -19,6 +21,7 @@ from scripts.preview_studio import (
     PagesSite,
     StudioHandler,
     SwiftBuildCache,
+    create_pages_site,
     expo_project,
     export_ios,
     export_expo,
@@ -184,6 +187,113 @@ class PreviewSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(PreviewError, "public GitHub Pages site"):
                     github_pages_site("example/project")
 
+    def test_create_pages_site_sets_up_a_public_repository_and_can_retry(self):
+        repository = {"full_name": "example/preview-site", "private": False, "default_branch": "site/main"}
+        site = {
+            "build_type": "legacy",
+            "public": True,
+            "html_url": "https://example.github.io/preview-site/",
+            "source": {"branch": "site/main", "path": "/"},
+        }
+        calls = []
+        files = {}
+        pages_attempts = 0
+
+        def github(command, _directory, _timeout, _description, _environment, *, input_text=None):
+            nonlocal pages_attempts
+            endpoint = command[4]
+            data = json.loads(input_text) if input_text else None
+            calls.append((endpoint, command[5:], data))
+            if endpoint == "user":
+                return json.dumps({"login": "example"})
+            if endpoint == "user/repos":
+                return json.dumps(repository)
+            if "/contents/" in endpoint:
+                name = endpoint.split("/")[-1]
+                if data is None:
+                    self.assertTrue(name.endswith("?ref=site%2Fmain"))
+                    self.assertIn(name.split("?")[0], files)
+                    return json.dumps({"type": "file"})
+                if name in files:
+                    raise PreviewError("File already exists.")
+                files[name] = b64decode(data["content"])
+                return "{}"
+            self.assertEqual(endpoint, "repos/example/preview-site/pages")
+            if data is not None:
+                pages_attempts += 1
+                if pages_attempts == 1:
+                    raise PreviewError("GitHub Pages is temporarily unavailable.")
+                return json.dumps(site)
+            if pages_attempts == 1:
+                raise PreviewError("GitHub Pages is not enabled yet.")
+            return json.dumps(site)
+
+        created = {}
+        with patch("scripts.preview_studio.run_project_command", side_effect=github):
+            with self.assertRaisesRegex(PreviewError, "example/preview-site was created"):
+                create_pages_site("preview-site", "example", created)
+            result = create_pages_site("preview-site", "example", created)
+
+        self.assertEqual(result, PagesSite(
+            "example/preview-site", "site/main", "/", "https://example.github.io/preview-site/inlay-previews/",
+        ))
+        repo_calls = [(arguments, data) for endpoint, arguments, data in calls if endpoint == "user/repos"]
+        self.assertEqual(repo_calls, [(["--method", "POST", "--input", "-"], {
+            "name": "preview-site",
+            "description": "Interactive previews published with Inlay",
+            "private": False,
+            "auto_init": True,
+        })])
+        self.assertEqual(files[".nojekyll"], b"\n")
+        self.assertIn(b"Inlay previews", files["index.html"])
+        self.assertIn(("repos/example/preview-site/pages", ["--method", "POST", "--input", "-"], {
+            "build_type": "legacy",
+            "source": {"branch": "site/main", "path": "/"},
+        }), calls)
+
+    def test_create_pages_site_does_not_change_an_existing_repo_or_a_different_account(self):
+        account = json.dumps({"login": "current"})
+        with patch("scripts.preview_studio.run_project_command", return_value=account) as run:
+            with self.assertRaisesRegex(PreviewError, "Use 1–100"):
+                create_pages_site("../preview", "current", {})
+            run.assert_not_called()
+            with self.assertRaisesRegex(PreviewError, "The GitHub account changed"):
+                create_pages_site("preview", "previous", {})
+            run.assert_called_once()
+        with patch("scripts.preview_studio.run_project_command", side_effect=[
+            account, PreviewError("Repository already exists."),
+        ]) as run:
+            with self.assertRaisesRegex(PreviewError, "already exists"):
+                create_pages_site("preview", "current", {})
+            self.assertEqual([call.args[0][4] for call in run.call_args_list], ["user", "user/repos"])
+
+    def test_pages_setup_requires_a_local_request(self):
+        handler = partial(
+            StudioHandler, executable="inlay", output=Path("/unused"), preview_origin="http://unused/",
+            public_base=None, mount_path="/", build_lock=threading.Lock(), pages=None, pages_previews={},
+            pages_creation={},
+        )
+        site = PagesSite("example/preview", "main", "/", "https://example.github.io/preview/inlay-previews/")
+        with ThreadingHTTPServer((HOST, 0), handler) as server, ExitStack() as stack:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            stack.callback(server.shutdown)
+            stack.enter_context(patch("http.server.BaseHTTPRequestHandler.log_message"))
+            create = stack.enter_context(patch("scripts.preview_studio.create_pages_site", return_value=site))
+            studio = f"http://{HOST}:{server.server_port}"
+
+            def post(origin):
+                return urlopen(Request(studio + "/api/pages/sites", data=b'{"owner":"example","name":"preview"}',
+                                       headers={"Content-Type": "application/json", "Origin": origin}), timeout=5)
+
+            with self.assertRaises(HTTPError) as response:
+                post("https://example.org")
+            self.assertEqual(response.exception.code, 403)
+            create.assert_not_called()
+            with post(studio) as response:
+                self.assertEqual(response.status, 201)
+                self.assertEqual(json.load(response), {"repository": "example/preview"})
+            create.assert_called_once_with("preview", "example", {})
+
     def test_studio_pins_each_expo_export_to_its_pages_repository(self):
         first = PagesSite("example/first", "gh-pages", "/", "https://example.github.io/first/inlay-previews/")
         second = PagesSite("example/second", "site", "/docs", "https://example.github.io/second/inlay-previews/")
@@ -209,6 +319,7 @@ class PreviewSourceTests(unittest.TestCase):
             studio = serve(
                 StudioHandler, executable="inlay", output=output, preview_origin=preview_origin + "/",
                 public_base=None, mount_path="/", build_lock=threading.Lock(), pages=None, pages_previews=state,
+                pages_creation={},
             )
 
             def post(path, **data):

@@ -58,9 +58,9 @@ For a custom static host, set `--base-url` before building. Upload the output di
 
 ### Publish previews to GitHub Pages
 
-In a static site repository you can push to, configure public GitHub Pages to **Deploy from a branch** and put an empty `.nojekyll` file in its publishing folder. Use the repo's root or its `docs/` folder. GitHub Pages uses this file to serve bundles such as Expo's `_expo` directory. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+Sign in with `gh auth login` and configure your Git commit identity. In `inlay studio`, open **Set up a new Pages site**, name your repository, and select **Create public Pages site**. Studio sets up GitHub Pages in a new public repository on your account and selects it for your next build.
 
-Sign in with `gh auth login` and configure your Git commit identity. Start `inlay studio`, then enter the destination under **GitHub Pages repository** before building. Use `owner/repo` or paste the repository’s GitHub URL. To set the destination when launching Studio, use `--pages`.
+To use an existing site, enter `owner/repo` or the repository’s GitHub URL under **GitHub Pages repository**. Use a repository you can push to, configure public GitHub Pages to **Deploy from a branch**, and put a `.nojekyll` file in its publishing folder. Use the repo’s root or its `docs/` folder. The marker allows Pages to serve bundles such as Expo’s `_expo` directory. You can also select an existing site when launching Studio with `--pages`. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 ```sh
 inlay studio --pages owner/preview-site

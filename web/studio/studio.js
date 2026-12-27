@@ -25,6 +25,13 @@ const xcodeTarget = document.getElementById("xcode-target");
 const xcodeTargetField = document.getElementById("xcode-target-field");
 const pagesFields = document.getElementById("pages-fields");
 const pagesRepository = document.getElementById("pages-repository");
+const pagesSetup = document.getElementById("pages-setup");
+const pagesAccount = document.getElementById("pages-account");
+const pagesAccountRetry = document.getElementById("pages-account-retry");
+const newPagesFields = document.getElementById("new-pages-fields");
+const newPagesName = document.getElementById("new-pages-name");
+const createPagesSite = document.getElementById("create-pages-site");
+const pagesSetupError = document.getElementById("pages-setup-error");
 const submit = document.getElementById("submit");
 const status = document.getElementById("status");
 const error = document.getElementById("error");
@@ -42,6 +49,8 @@ const folder = document.getElementById("folder");
 const copyStatus = document.getElementById("copy-status");
 let working = false;
 let publication;
+let pagesOwner;
+let checkingAccount = false;
 
 async function loadPublishingOptions() {
   try {
@@ -78,6 +87,9 @@ function updateProjectFields() {
   xcodeProject.disabled = working || !isXcode;
   xcodeTarget.disabled = working || !isXcode || !targetsLoaded;
   pagesRepository.disabled = working;
+  newPagesName.disabled = working;
+  createPagesSite.disabled = working || !pagesOwner;
+  pagesAccountRetry.disabled = working;
   submit.textContent = isXcode && !targetsLoaded ? "Find app targets" : "Build preview";
   submit.disabled = working || (isXcode && targetsLoaded && !xcodeTarget.value);
   kind.disabled = working;
@@ -156,16 +168,76 @@ function setEmbed(url, isExpo) {
   copyStatus.textContent = "";
 }
 
-async function publicationRequest(url) {
+async function postJSON(url, body = {}) {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: "{}",
+    body: JSON.stringify(body),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
   return result;
 }
+
+async function loadPagesAccount() {
+  if (checkingAccount) return;
+  checkingAccount = true;
+  pagesOwner = undefined;
+  pagesAccountRetry.hidden = true;
+  newPagesFields.hidden = true;
+  pagesSetupError.hidden = true;
+  pagesAccount.textContent = "Checking GitHub account…";
+  updateProjectFields();
+  try {
+    const { login } = await postJSON("/api/pages/account");
+    pagesOwner = login;
+    pagesAccount.textContent = `Create a public repository under @${login}.`;
+    newPagesFields.hidden = false;
+  } catch (failure) {
+    pagesAccount.textContent = "Sign in with gh auth login, then check your account again.";
+    pagesSetupError.textContent = failure.message;
+    pagesSetupError.hidden = false;
+    pagesAccountRetry.hidden = false;
+  } finally {
+    checkingAccount = false;
+    updateProjectFields();
+  }
+}
+
+pagesSetup.addEventListener("toggle", () => {
+  if (pagesSetup.open) loadPagesAccount();
+});
+pagesAccountRetry.addEventListener("click", loadPagesAccount);
+newPagesName.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    createPagesSite.click();
+  }
+});
+createPagesSite.addEventListener("click", async () => {
+  if (working || !pagesOwner) return;
+  clearStatus();
+  pagesSetupError.hidden = true;
+  status.textContent = "Creating GitHub Pages site…";
+  setWorking(true);
+  try {
+    const { repository } = await postJSON("/api/pages/sites", {
+      owner: pagesOwner,
+      name: newPagesName.value.trim(),
+    });
+    pagesRepository.value = repository;
+    pagesSetup.open = false;
+    status.textContent = "Pages site connected.";
+  } catch (failure) {
+    status.textContent = "";
+    pagesSetupError.textContent = failure.message;
+    pagesSetupError.hidden = false;
+    pagesAccountRetry.hidden = false;
+  } finally {
+    setWorking(false);
+    if (!pagesSetup.open) pagesRepository.focus();
+  }
+});
 
 async function checkPublication(current) {
   checkPublicLink.hidden = true;
@@ -173,7 +245,7 @@ async function checkPublication(current) {
   const deadline = performance.now() + 60_000;
   while (current === publication) {
     try {
-      const result = await publicationRequest(current.statusURL);
+      const result = await postJSON(current.statusURL);
       if (current !== publication) return;
       if (result.ready) {
         setEmbed(result.embed_url, current.isExpo);
@@ -202,7 +274,7 @@ async function publishPreview(url, isExpo) {
   error.hidden = true;
   hosting.textContent = "Pushing this preview to GitHub Pages…";
   try {
-    const result = await publicationRequest(url);
+    const result = await postJSON(url);
     publication = { statusURL: result.status_url, isExpo };
     publish.hidden = true;
   } catch (failure) {
