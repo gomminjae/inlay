@@ -300,7 +300,7 @@ checkPublicLink.addEventListener("click", () => checkPublication(publication));
 
 async function publishPreview(result, preview) {
   if (working) return;
-  const repository = result.pages_repository ? undefined : pagesRepository.value.trim();
+  const repository = pagesFields.hidden ? undefined : pagesRepository.value.trim();
   if (repository === "") {
     hosting.textContent = "Choose or create a GitHub Pages site, then publish this preview.";
     pagesRepository.focus();

@@ -91,8 +91,10 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   const statusPath = `/api/previews/${id}/publication`;
   let pushes = 0;
   let checks = 0;
+  let publishRequests = 0;
 
   const repository = "https://github.com/example/site";
+  const otherRepository = "example/other-site";
   await page.route("**/api/previews", (route) => {
     expect(route.request().postDataJSON().pagesRepository).toBe(repository);
     return route.fulfill({
@@ -109,6 +111,12 @@ test("selects a Pages repository and keeps the local link until deployment", asy
     });
   });
   await page.route(`**${publishPath}`, (route) => {
+    publishRequests += 1;
+    if (publishRequests === 1) {
+      expect(route.request().postDataJSON()).toEqual({ pagesRepository: otherRepository });
+      return route.fulfill({ status: 422, json: { error: "Build a new preview to change its destination." } });
+    }
+    expect(route.request().postDataJSON()).toEqual({ pagesRepository: repository });
     pushes += 1;
     return route.fulfill({ json: { embed_url: publicURL, status_url: statusPath } });
   });
@@ -120,14 +128,28 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   });
 
   await page.goto("/");
-  await page.getByLabel("GitHub Pages repository (optional)", { exact: true }).fill(repository);
+  const pagesRepository = page.getByLabel("GitHub Pages repository (optional)", { exact: true });
+  await pagesRepository.fill(repository);
   await page.getByRole("button", { name: "Build preview", exact: true }).click();
   const link = page.getByLabel("Preview link", { exact: true });
   const embed = page.getByLabel("Embed code", { exact: true });
+  const publish = page.getByRole("button", { name: "Publish to GitHub Pages" });
   const publicLink = page.getByRole("link", { name: "Open public preview" });
   const localPreview = `${previewURL}?width=390&height=560`;
   await expect(link).toHaveValue(localPreview);
-  await page.getByRole("button", { name: "Publish to GitHub Pages" }).click();
+
+  await pagesRepository.fill("");
+  await publish.click();
+  await expect(pagesRepository).toBeFocused();
+  expect(publishRequests).toBe(0);
+  await pagesRepository.fill(otherRepository);
+  await publish.click();
+  await expect(page.getByRole("alert")).toContainText("Build a new preview to change its destination.");
+  await expect(link).toHaveValue(localPreview);
+  await expect(publicLink).toBeHidden();
+
+  await pagesRepository.fill(repository);
+  await publish.click();
   await expect(page.getByText("Waiting for the GitHub Pages link", { exact: false })).toBeVisible();
   await expect(publicLink).toBeHidden();
   const retry = page.getByRole("button", { name: "Check public link" });
