@@ -120,6 +120,8 @@ finally:
         dependencies: Vec<String>,
         language_mode: SwiftLanguageMode,
         #[cfg(target_os = "macos")]
+        wasi_source_override: Option<(PathBuf, String)>,
+        #[cfg(target_os = "macos")]
         macro_plugins: Vec<xcode::MacroPlugin>,
     }
 
@@ -211,6 +213,8 @@ finally:
                 paths,
                 dependencies: Vec::new(),
                 language_mode: SwiftLanguageMode::default(),
+                #[cfg(target_os = "macos")]
+                wasi_source_override: None,
                 #[cfg(target_os = "macos")]
                 macro_plugins: Vec::new(),
             }
@@ -1199,11 +1203,20 @@ finally:
         }
         let mut staged_sources = Vec::new();
         for (module, relative, executable) in &modules {
-            staged_sources.extend(stage_swift_sources(
-                &sources.root,
-                &package.join(relative),
-                &module.paths,
-            )?);
+            let staged =
+                stage_swift_sources(&sources.root, &package.join(relative), &module.paths)?;
+            #[cfg(target_os = "macos")]
+            if let Some((source, contents)) = &module.wasi_source_override {
+                let path = sources.root.join(source);
+                let (destination, _) = staged
+                    .iter()
+                    .find(|(_, original)| *original == path)
+                    .ok_or("The browser source override does not match a staged input.")?;
+                // The source checkout can mark copied Swift files read-only.
+                fs::remove_file(destination)?;
+                fs::write(destination, contents)?;
+            }
+            staged_sources.extend(staged);
             let mut dependencies = sdk_products.clone();
             if add_kingfisher_to_app
                 && *executable

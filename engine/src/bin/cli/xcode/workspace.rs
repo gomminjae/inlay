@@ -379,6 +379,17 @@ impl<'a> Importer<'a> {
         }
     }
 
+    fn is_swift_ui_introspect(&self, dependency: TargetRef<'a>) -> Result<bool> {
+        let project = &self.projects[dependency.project].model;
+        let target = project.object(dependency.id)?;
+        if !target.is_swift_library_product() {
+            return Ok(false);
+        }
+        let settings = project.build_settings(target)?;
+        Ok(Project::swift_module_name(target, &settings)
+            .is_ok_and(|module| module == popup_view::INTROSPECT))
+    }
+
     pub(super) fn dependency_graph(
         &self,
         app: TargetRef<'a>,
@@ -412,10 +423,23 @@ impl<'a> Importer<'a> {
             }
 
             let mut inputs = self.build_inputs(id, target, id == app, "ios")?;
+            if name == popup_view::MODULE && target.is_swift_library_product() {
+                let project = &self.projects[id.project].model;
+                let paths = &self.paths[id.project];
+                let synchronized = project.synchronized_inputs(id.id, target, paths, false)?;
+                let swift = project.swift_paths(&inputs.sources, paths, synchronized.sources)?;
+                inputs.wasi_source_override = popup_view::source_override(paths.scope, &swift)?;
+            }
             // A downstream Swift target can declare a plugin from a tool reached
             // through this target. Resolve those declarations after walking the graph.
             let mut dependencies = Vec::new();
             for dependency in inputs.dependencies.drain(..) {
+                // PopupView imports this library only in its native iOS implementation.
+                if inputs.wasi_source_override.is_some()
+                    && self.is_swift_ui_introspect(dependency)?
+                {
+                    continue;
+                }
                 if !target.is_resource_bundle()
                     && self
                         .browser_target(dependency)?

@@ -19,6 +19,7 @@ package indirect enum Element: Encodable {
     case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, blocksTouchScroll: Bool? = nil,
                  contextMenu: Bool? = nil, child: Element)
     case offset(x: Double, y: Double, child: Element)
+    case position(x: Double, y: Double, child: Element)
     case transition(id: String, spec: TransitionSpec, child: Element)
     case opacity(id: UInt32, value: Double, child: Element)
     case animationScope(id: UInt32, revision: UInt32?, animation: AnimationSpec?, child: Element)

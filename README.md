@@ -160,6 +160,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
 
 Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. Inlay honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
 
+[PopupView 4.1.19](https://github.com/exyte/PopupView/tree/4.1.19) source framework targets can show and dismiss basic popups in the preview. The browser uses the viewport size for popup placement.
+
 Inlay reports native iOS SDK frameworks and libraries from Link Binary With Libraries on stderr and omits those declarations from the Wasm link. The guest Swift compiler and linker still check the imports and symbols used by the staged source. `compat --json` keeps its report on stdout.
 
 Project Swift macros use a macOS tool target with `SDKROOT = macosx` and a declared dependency reachable from the consumer. Add `-load-plugin-executable $(BUILT_PRODUCTS_DIR)/Tool#Module` to that consumer's `OTHER_SWIFT_FLAGS`. Inlay stages Swift sources for the tool and its Swift-only macOS library dependencies, builds them with the selected Swift toolchain and the Xcode macOS SDK, and passes the executable to the WASI compiler for that consumer. It recognizes Tuist's generated macro copy phase when its commands and paths match the declared tool. A prebuilt macOS executable can also be declared with an absolute path or a `$(SRCROOT)/...` path inside the Xcode input directory. This is useful for tools that depend on mixed-language libraries or build steps outside the source importer.
@@ -304,6 +306,8 @@ Use `.offset(x:y:)` or `.offset(CGSize)` to move drawn content and its controls 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-offsets 8039
 ```
+
+Use `.position(x:y:)` or `.position(CGPoint)` to set the center of a view and its controls in the parent's coordinate space. [Apple position documentation](https://developer.apple.com/documentation/swiftui/view/position%28x%3Ay%3A%29)
 
 Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to animate the geometry of existing views. The canvas, view clip bounds, and input regions advance together. An interrupted movement can animate from the current on-screen position to a new target. [Apple withAnimation documentation](https://developer.apple.com/documentation/swiftui/withanimation%28_%3A_%3A%29)
 

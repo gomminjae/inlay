@@ -1505,6 +1505,26 @@ mod tests {
     }
 
     #[test]
+    fn positions_a_control_at_its_center_in_the_parent() {
+        let tree = json!({"position": {
+            "x": 70.0,
+            "y": 35.0,
+            "child": {"button": {"id": 1, "label": "Popup", "enabled": true}}
+        }});
+        let scene = Scene::from_tree(&tree.to_string(), 200, 120).unwrap();
+        let bounds = scene.nodes()[0].bounds;
+        assert_eq!(
+            (
+                (bounds.left + bounds.right) / 2.0,
+                (bounds.top + bounds.bottom) / 2.0
+            ),
+            (70.0, 35.0)
+        );
+        assert_eq!(scene.hit_test(70.0, 35.0), Some(1));
+        assert_eq!(scene.hit_test(100.0, 100.0), None);
+    }
+
+    #[test]
     fn offsets_move_scroll_content_hits_without_changing_scroll_extent() {
         let tree = json!({"scroll": {"child": {"stack": {
             "axis": "vertical", "alignment": "center", "spacing": 0, "children": [
