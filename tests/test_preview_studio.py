@@ -4,8 +4,9 @@ from contextlib import ExitStack
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
-from subprocess import CompletedProcess, TimeoutExpired
+from subprocess import CompletedProcess, TimeoutExpired, check_output
 from tempfile import TemporaryDirectory
 import threading
 import unittest
@@ -30,6 +31,7 @@ from scripts.preview_studio import (
     github_repo_url,
     github_pages_site,
     https_base,
+    pages_git,
     prepare_expo_pages,
     public_preview_ready,
     publish_expo,
@@ -439,6 +441,67 @@ class PreviewSourceTests(unittest.TestCase):
                     with self.assertRaisesRegex(PreviewError, r"App\.wasm exceeds GitHub's 100 MiB file limit"):
                         publish_to_pages(site, export)
                     git.assert_not_called()
+
+    def test_pages_publish_keeps_unrelated_blobs_on_the_remote(self):
+        site = PagesSite("example/project", "gh-pages", "/docs", "https://example.github.io/project/inlay-previews/")
+
+        def git(directory, *arguments):
+            return check_output(["git", "-C", directory, *arguments], text=True).strip()
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            seed = root / "seed"
+            remote = root / "site.git"
+            git(root, "init", "-q", "-b", site.branch, str(seed))
+            older = seed / "docs/inlay-previews/older/App.wasm"
+            older.parent.mkdir(parents=True)
+            older.write_bytes(os.urandom(1024 * 1024))
+            (seed / "docs/.nojekyll").write_text("\n")
+            (older.parent.parent / "occupied").symlink_to("../example")
+            git(seed, "add", "--all")
+            git(seed, "-c", "user.name=Inlay fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "Site")
+            previous_blob = git(seed, "rev-parse", "HEAD:docs/inlay-previews/older/App.wasm")
+            git(root, "clone", "-q", "--bare", str(seed), str(remote))
+            git(remote, "config", "uploadpack.allowFilter", "true")
+            git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+            def checked_git(checkout, *arguments):
+                result = pages_git(checkout, *arguments)
+                if arguments[0] == "push":
+                    objects = git(checkout, "rev-list", "--objects", "--all", "--missing=print").splitlines()
+                    self.assertIn(f"?{previous_blob}", objects)
+                    self.assertFalse((checkout / "docs/inlay-previews/older").exists())
+                return result
+
+            preview = root / ("a" * 32)
+            preview.mkdir()
+            index = preview / "index.html"
+            index.write_bytes(b"New preview")
+            occupied = root / "occupied"
+            occupied.mkdir()
+            (occupied / "index.html").write_bytes(b"Another preview")
+            settings = {
+                "GIT_ALLOW_PROTOCOL": "file",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": f"url.{remote.as_uri()}.insteadOf",
+                "GIT_CONFIG_VALUE_0": f"https://github.com/{site.repository}.git",
+                "GIT_AUTHOR_NAME": "Inlay fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.test",
+                "GIT_COMMITTER_NAME": "Inlay fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.test",
+            }
+            with patch.dict(os.environ, settings), patch("scripts.preview_studio.github_pages_site", return_value=site), \
+                    patch("scripts.preview_studio.pages_git", side_effect=checked_git):
+                self.assertEqual(publish_to_pages(site, preview), b"New preview")
+                commit = git(remote, "rev-parse", site.branch)
+                index.write_bytes(b"Different local preview")
+                self.assertEqual(publish_to_pages(site, preview), b"New preview")
+                with self.assertRaisesRegex(PreviewError, "preview folder cannot be a symbolic link"):
+                    publish_to_pages(site, occupied)
+                self.assertEqual(git(remote, "rev-parse", site.branch), commit)
+
+            self.assertEqual(git(remote, "rev-parse", f"{site.branch}:docs/inlay-previews/older/App.wasm"), previous_blob)
+            self.assertEqual(git(remote, "show", f"{site.branch}:docs/inlay-previews/{preview.name}/index.html"), "New preview")
 
     def test_preview_asset_transfer_handles_client_disconnects(self):
         handler = object.__new__(PreviewFiles)

@@ -622,9 +622,18 @@ def publish_to_pages(site, export):
         with tempfile.TemporaryDirectory(prefix="inlay-pages-") as scratch:
             checkout = Path(scratch) / "site"
             pages_git(
-                Path(scratch), "clone", "--depth", "1", "--no-tags", "--template=",
+                Path(scratch), "clone", "--depth", "1", "--filter=blob:none", "--no-checkout", "--no-tags", "--template=",
                 "--branch", site.branch, "--", f"https://github.com/{site.repository}.git", str(checkout),
             )
+            site_path = site.source_path.rstrip("/")
+            preview_path = f"{site_path}/{PAGES_DIRECTORY}"
+            # Include the ancestor entries so the same checks can detect symbolic links.
+            site_entries = (site_path, f"!{site_path}/*") if site_path else ()
+            pages_git(
+                checkout, "sparse-checkout", "set", "--no-cone", "--", *site_entries,
+                f"{site_path}/.nojekyll", preview_path, f"!{preview_path}/*", f"{preview_path}/{export.name}",
+            )
+            pages_git(checkout, "checkout", "--quiet", site.branch)
             root = checkout / site.source_path.lstrip("/")
             marker = root / ".nojekyll"
             if root.is_symlink() or marker.is_symlink() or not marker.is_file():
