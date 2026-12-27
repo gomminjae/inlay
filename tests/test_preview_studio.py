@@ -18,6 +18,7 @@ from scripts.preview_studio import (
     PreviewFiles,
     PagesSite,
     StudioHandler,
+    SwiftBuildCache,
     expo_project,
     export_ios,
     export_expo,
@@ -75,6 +76,26 @@ class PreviewSourceTests(unittest.TestCase):
         self.assertIn("error: Build failed", str(error.exception))
         self.assertIn("diagnostics omitted", str(error.exception))
         self.assertLessEqual(len(str(error.exception)), 10_000)
+
+    def test_studio_reuses_the_active_target_cache_and_discards_it_after_timeout(self):
+        with TemporaryDirectory() as directory:
+            cache = SwiftBuildCache(directory)
+            target = ("xcode", "Demo.xcworkspace", None, "App")
+            cache.select(target)
+            initial = Path(cache.path)
+            cache.select(target)
+            self.assertEqual(Path(cache.path), initial)
+            cache.select(("swift",))
+            self.assertFalse(initial.exists())
+
+            timed_out = Path(cache.path)
+            with patch("scripts.preview_studio.subprocess.run", side_effect=TimeoutExpired("inlay", 300)) as run:
+                with self.assertRaisesRegex(PreviewError, "timed out"):
+                    export_ios("inlay", "SwiftSource", "preview", swift_build=cache)
+            self.assertEqual(run.call_args.kwargs["env"]["INLAY_STUDIO_SWIFT_BUILD"], str(timed_out))
+            cache.select(("swift",))
+            self.assertNotEqual(Path(cache.path), timed_out)
+            self.assertTrue(timed_out.is_dir())
 
     def test_github_file_links_use_the_raw_host(self):
         link = "https://github.com/example/project/blob/deadbeef/Examples/My%20App.swift?plain=1#L5"

@@ -610,7 +610,9 @@ Git worktrees of the same repository share the Rust Wasm build cache under `pilo
 
 The preview CLI prepares the pinned SwiftOpenUI dependency and applies the patches in `ios/patches` in filename order. It caches the result under `ios/.build`. For a direct SwiftPM build, set `PILOTCLAW_SWIFTOPENUI_PATH` to the path printed by `python3 scripts/prepare_swift_open_ui.py`.
 
-Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `inlay run` keeps only the files served by the preview until the server stops. `inlay export` keeps the requested standalone output.
+Studio reuses Swift compiler intermediates when you rebuild the same Xcode target or edit Swift source. The cache lives in a temporary directory for the current Studio session and is cleared when you switch Xcode targets, switch between Xcode and pasted Swift source, or close Studio.
+
+Local Rust builds keep source line information for stack traces and disable incremental artifacts. Outside Studio, Swift compiler intermediates are removed after the app's Wasm is produced. `inlay run` keeps only the files served by the preview until the server stops. `inlay export` keeps the requested standalone output.
 
 ## Check app compatibility
 

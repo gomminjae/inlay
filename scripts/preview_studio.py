@@ -50,6 +50,25 @@ class PreviewError(Exception):
         self.phase = phase
 
 
+class SwiftBuildCache:
+    def __init__(self, directory):
+        self.directory = directory
+        self.input = None
+        self.path = None
+
+    def select(self, input_key):
+        if input_key != self.input:
+            if self.path is not None:
+                shutil.rmtree(self.path, ignore_errors=True)
+            self.path = tempfile.mkdtemp(dir=self.directory)
+            self.input = input_key
+
+    def discard(self):
+        # A timed-out Swift compiler may still hold files open in this directory.
+        self.input = None
+        self.path = None
+
+
 def github_raw_url(link):
     try:
         url = urlsplit(link)
@@ -131,13 +150,19 @@ def stage_source(source, directory):
     (directory / "Source.swift").write_text(source, encoding="utf-8")
 
 
-def run_inlay_json(command, *, timeout, description):
+def run_inlay_json(command, *, timeout, description, swift_build=None):
+    environment = (
+        {**os.environ, "INLAY_STUDIO_SWIFT_BUILD": swift_build.path}
+        if swift_build is not None else None
+    )
     try:
         result = subprocess.run(
             command, capture_output=True, text=True, errors="replace",
-            timeout=timeout, check=False,
+            timeout=timeout, check=False, env=environment,
         )
     except subprocess.TimeoutExpired:
+        if swift_build is not None:
+            swift_build.discard()
         raise PreviewError(f"{description} timed out. Try again.") from None
     except OSError as error:
         raise PreviewError(f"Could not start Inlay. {error}") from error
@@ -163,19 +188,21 @@ def run_inlay_json(command, *, timeout, description):
     return report
 
 
-def export_ios(executable, project, destination, *, target=None, target_project=None):
+def export_ios(executable, project, destination, *, target=None, target_project=None, swift_build=None):
     command = [executable, "export", project, destination, "--json"]
     if target is not None:
         command += ["--target", target]
     if target_project is not None:
         command += ["--target-project", target_project]
-    run_inlay_json(command, timeout=300, description="The preview build")
+    run_inlay_json(command, timeout=300, description="The preview build", swift_build=swift_build)
 
 
-def export_source(executable, source, destination):
+def export_source(executable, source, destination, *, swift_build=None):
+    if swift_build is not None:
+        swift_build.select(("swift",))
     with tempfile.TemporaryDirectory(prefix="preview-source-") as scratch:
         stage_source(source, Path(scratch))
-        export_ios(executable, scratch, destination)
+        export_ios(executable, scratch, destination, swift_build=swift_build)
 
 
 def xcode_input(value, *, suffixes=(".xcodeproj", ".xcworkspace")):
@@ -495,7 +522,7 @@ class PreviewFiles(SimpleHTTPRequestHandler):
 class StudioHandler(SimpleHTTPRequestHandler):
     def __init__(
         self, *args, executable, output, preview_origin, public_base, mount_path, build_lock, pages, pages_previews,
-        **kwargs,
+        swift_build=None, **kwargs,
     ):
         self.executable = executable
         self.output = output
@@ -505,6 +532,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.build_lock = build_lock
         self.pages = pages
         self.pages_previews = pages_previews
+        self.swift_build = swift_build
         super().__init__(*args, directory=STUDIO, **kwargs)
 
     def do_GET(self):
@@ -613,9 +641,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         xcode_input(payload["targetProject"], suffixes=(".xcodeproj",))
                         if "targetProject" in payload else None
                     )
-                    export_ios(self.executable, project, destination, target=target, target_project=target_project)
+                    if self.swift_build is not None:
+                        self.swift_build.select(("xcode", project, target_project, target))
+                    export_ios(
+                        self.executable, project, destination, target=target, target_project=target_project,
+                        swift_build=self.swift_build,
+                    )
                 else:
-                    export_source(self.executable, swift_source(value), destination)
+                    export_source(self.executable, swift_source(value), destination, swift_build=self.swift_build)
             pages = {}
             if site:
                 self.pages_previews[preview_id] = PagesPreview(site, path)
@@ -716,7 +749,9 @@ def main():
     mount_path = urlsplit(hosting_base).path if hosting_base else "/"
     pages_previews = {}
     preview_handler = partial(PreviewFiles, directory=output, mount_path=mount_path, pages_previews=pages_previews)
-    with ThreadingHTTPServer((HOST, 0), preview_handler) as previews:
+    with tempfile.TemporaryDirectory(prefix="inlay-studio-swift-") as swift_directory, ThreadingHTTPServer(
+        (HOST, 0), preview_handler,
+    ) as previews:
         handler = partial(
             StudioHandler,
             executable=args.executable,
@@ -727,6 +762,7 @@ def main():
             build_lock=threading.Lock(),
             pages=pages,
             pages_previews=pages_previews,
+            swift_build=SwiftBuildCache(swift_directory),
         )
         with ThreadingHTTPServer((HOST, args.port), handler) as studio:
             threading.Thread(target=previews.serve_forever, daemon=True).start()

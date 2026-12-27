@@ -19,6 +19,7 @@ mod cli {
     #[cfg(target_os = "macos")]
     mod asset_catalog;
     mod distribution;
+    mod studio_build_cache;
     #[cfg(target_os = "macos")]
     mod xcode;
 
@@ -1130,8 +1131,7 @@ finally:
         #[cfg(target_os = "macos")]
         let host_executables =
             xcode::build_host_tools(&sources.root, package, &sources.host_tools)?;
-        let layout = package.join("libpilotclaw_engine.a");
-        build_guest_layout(workspace, &layout)?;
+        build_guest_layout(workspace, &package.join("libpilotclaw_engine.a"))?;
         let mut modules = sources
             .libraries
             .iter()
@@ -1268,6 +1268,16 @@ let package = Package(
             ),
         )?;
 
+        let cache = studio_build_cache::StudioBuildCache::open()?;
+        let package = if let Some(cache) = &cache {
+            cache.update(package)?;
+            for (staged, _) in &mut staged_sources {
+                *staged = cache.package.join(staged.strip_prefix(package)?);
+            }
+            &cache.package
+        } else {
+            package
+        };
         let swift_open_ui = swift_open_ui(workspace)?;
         let swift_build = || {
             let mut command = swift_command("swift");
@@ -1351,7 +1361,7 @@ let package = Package(
                 "--strip-all",
             ])
             .arg("-Xlinker")
-            .arg(layout)
+            .arg(package.join("libpilotclaw_engine.a"))
             .output()?;
         if !output.status.success() {
             let lines = diagnostic_lines(&output, &staged_sources);
@@ -1362,7 +1372,12 @@ let package = Package(
             "Locating the Wasm build",
         )?;
         let app = scratch.join("App.wasm");
-        fs::rename(Path::new(directory.trim()).join("PilotClawApp.wasm"), &app)?;
+        let binary = Path::new(directory.trim()).join("PilotClawApp.wasm");
+        if cache.is_some() {
+            fs::copy(binary, &app)?;
+        } else {
+            fs::rename(binary, &app)?;
+        }
         Ok(app)
     }
 
