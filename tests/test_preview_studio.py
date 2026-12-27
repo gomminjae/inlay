@@ -56,6 +56,26 @@ class PreviewSourceTests(unittest.TestCase):
             "--target", "App", "--target-project", "App.xcodeproj",
         ])
 
+    def test_ios_export_keeps_the_first_error_in_long_diagnostics(self):
+        first_error = "DatePicker.swift:60:42: error: cannot find type 'UIDatePicker' in scope"
+        report = {
+            "passed": False,
+            "phase": "swift-build",
+            "diagnostics": [
+                first_error,
+                *[f"ViewTypes.swift:{number}: error: additional compiler diagnostic" for number in range(300)],
+                "error: Build failed",
+            ],
+        }
+        result = CompletedProcess([], 1, json.dumps(report), "")
+        with patch("scripts.preview_studio.subprocess.run", return_value=result):
+            with self.assertRaises(PreviewError) as error:
+                export_ios("inlay", "Demo.xcworkspace", "preview", target="App")
+        self.assertIn(first_error, str(error.exception))
+        self.assertIn("error: Build failed", str(error.exception))
+        self.assertIn("diagnostics omitted", str(error.exception))
+        self.assertLessEqual(len(str(error.exception)), 10_000)
+
     def test_github_file_links_use_the_raw_host(self):
         link = "https://github.com/example/project/blob/deadbeef/Examples/My%20App.swift?plain=1#L5"
         raw = "https://raw.githubusercontent.com/example/project/deadbeef/Examples/My%20App.swift"

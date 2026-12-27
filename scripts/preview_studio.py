@@ -147,7 +147,14 @@ def run_inlay_json(command, *, timeout, description):
     if result.returncode:
         if isinstance(report, dict) and isinstance(report.get("diagnostics"), list):
             diagnostics = "\n".join(str(line) for line in report["diagnostics"])
-            raise PreviewError(diagnostics[-10000:] or f"{description} failed.", phase=report.get("phase"))
+            if len(diagnostics) > 10_000:
+                omission = "\n\n[Additional diagnostics omitted]\n\n"
+                head = diagnostics[:8_000 - len(omission)]
+                tail = diagnostics[-2_000:]
+                head = head.rpartition("\n")[0] or head
+                tail = tail.partition("\n")[2] or tail
+                diagnostics = head + omission + tail
+            raise PreviewError(diagnostics or f"{description} failed.", phase=report.get("phase"))
         logs = (result.stderr + result.stdout).strip()
         raise PreviewError(logs[-10000:] or f"{description} failed.")
     if report is None:
