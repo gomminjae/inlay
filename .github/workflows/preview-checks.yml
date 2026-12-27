@@ -20,6 +20,37 @@ jobs:
       - name: Test the locked Rust workspace
         run: cargo test --locked --manifest-path engine/Cargo.toml --workspace
 
+  studio:
+    name: Studio sharing tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test Studio export and publishing
+        run: python3 -m unittest discover -s tests -p test_preview_studio.py
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Chromium and browser dependencies
+        working-directory: tests/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps --no-shell chromium
+      - name: Test Pages setup and sharing in Chromium
+        working-directory: tests/browser
+        run: npm test -- --project=studio-pages
+      - name: Upload Studio browser failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-sharing-failures
+          path: tests/browser/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   browser:
     name: SwiftUI and UIKit browser tests (${{ matrix.group }})
     runs-on: ubuntu-24.04
