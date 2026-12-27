@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from scripts.preview_studio import (
+    EXPO_CLI,
     GITHUB_MAX_FILE_BYTES,
     HOST,
     PreviewError,
@@ -25,7 +26,6 @@ from scripts.preview_studio import (
     expo_project,
     export_ios,
     export_expo,
-    export_github_expo,
     github_raw_url,
     github_repo_url,
     github_pages_site,
@@ -34,6 +34,7 @@ from scripts.preview_studio import (
     public_preview_ready,
     publish_expo,
     publish_to_pages,
+    stage_github_expo,
     stage_source,
     xcode_targets,
 )
@@ -144,9 +145,7 @@ class PreviewSourceTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             with patch("scripts.preview_studio.run_project_command", side_effect=clone_repo) as run:
                 with self.assertRaisesRegex(PreviewError, "npm lockfile"):
-                    export_github_expo(
-                        "https://github.com/example/mobile", Path(directory) / "preview", "/preview",
-                    )
+                    stage_github_expo("https://github.com/example/mobile", Path(directory))
                 run.assert_called_once()
 
     def test_existing_app_entry_point_is_preserved(self):
@@ -296,20 +295,28 @@ class PreviewSourceTests(unittest.TestCase):
                 self.assertEqual(json.load(response), {"repository": "example/preview"})
             create.assert_called_once_with("preview", "example", {})
 
-    def test_studio_pins_each_expo_export_to_its_pages_repository(self):
+    def test_studio_publishes_expo_to_selected_sites_and_reuses_a_late_export(self):
         first = PagesSite("example/first", "gh-pages", "/", "https://example.github.io/first/inlay-previews/")
         second = PagesSite("example/second", "site", "/docs", "https://example.github.io/second/inlay-previews/")
         sites = {first.repository: first, second.repository: second}
         state = {}
+
+        def stage(_source, directory):
+            project = directory / "app"
+            project.mkdir()
+            return project
 
         def export(_source, destination, base_path):
             asset = destination / "_expo/static/web/index.js"
             asset.parent.mkdir(parents=True)
             asset.write_text(base_path)
             (destination / "index.html").write_text(f'<script src="{base_path}/_expo/static/web/index.js"></script>')
+            return [{"path": "story/", "label": "/story"}]
 
         with TemporaryDirectory() as directory, ExitStack() as stack:
-            output = Path(directory).resolve()
+            workspace = Path(directory).resolve()
+            output = workspace / "exports"
+            output.mkdir()
 
             def serve(handler, **settings):
                 server = stack.enter_context(ThreadingHTTPServer((HOST, 0), partial(handler, **settings)))
@@ -321,7 +328,7 @@ class PreviewSourceTests(unittest.TestCase):
             studio = serve(
                 StudioHandler, executable="inlay", output=output, preview_origin=preview_origin + "/",
                 public_base=None, mount_path="/", build_lock=threading.Lock(), pages=None, pages_previews=state,
-                pages_creation={},
+                pages_creation={}, preview_workspace=workspace,
             )
 
             def post(path, **data):
@@ -334,7 +341,8 @@ class PreviewSourceTests(unittest.TestCase):
 
             stack.enter_context(patch("http.server.BaseHTTPRequestHandler.log_message"))
             stack.enter_context(patch("scripts.preview_studio.github_pages_site", side_effect=sites.__getitem__))
-            stack.enter_context(patch("scripts.preview_studio.export_github_expo", side_effect=export))
+            stage_project = stack.enter_context(patch("scripts.preview_studio.stage_github_expo", side_effect=stage))
+            export_project = stack.enter_context(patch("scripts.preview_studio.publish_expo", side_effect=export))
             push = stack.enter_context(patch("scripts.preview_studio.publish_to_pages", return_value=b"index"))
             ready = stack.enter_context(patch("scripts.preview_studio.public_preview_ready", return_value=True))
             with urlopen(studio + "/api/publishing", timeout=5) as response:
@@ -344,7 +352,6 @@ class PreviewSourceTests(unittest.TestCase):
             preview_one = post("/api/previews", **project, pagesRepository=first.repository)
             preview_two = post("/api/previews", **project, pagesRepository=second.repository)
             local = post("/api/previews", **project)
-            self.assertNotIn("publish_url", local)
             for preview, site in ((preview_one, first), (preview_two, second)):
                 identifier = Path(preview["folder"]).name
                 base_path = f"{site.mount_path}{identifier}"
@@ -357,6 +364,34 @@ class PreviewSourceTests(unittest.TestCase):
                 public_url = f"{site.base_url}{identifier}/"
                 self.assertEqual(post(published["status_url"]), {"ready": True, "embed_url": public_url})
                 ready.assert_called_with(public_url, b"index")
+
+            identifier = Path(local["folder"]).name
+            draft = state[identifier].expo_draft
+            asset = "_expo/static/web/index.js"
+            with self.assertRaises(HTTPError) as response:
+                post(local["publish_url"])
+            self.assertEqual(response.exception.code, 422)
+            self.assertEqual(push.call_count, 2)
+
+            push.side_effect = [PreviewError("Git push failed."), b"late index"]
+            with self.assertRaises(HTTPError) as response:
+                post(local["publish_url"], pagesRepository=second.repository)
+            self.assertEqual(response.exception.code, 422)
+            published_export = push.call_args.args[1]
+            self.assertEqual(published_export.name, identifier)
+            self.assertEqual((published_export / asset).read_text(), second.mount_path + identifier)
+
+            published = post(local["publish_url"], pagesRepository=second.repository)
+            push.assert_called_with(second, published_export)
+            self.assertEqual(published, post(local["publish_url"], pagesRepository=second.repository))
+            self.assertEqual(push.call_count, 4)
+            self.assertEqual(published["embed_url"], second.base_url + identifier + "/")
+            self.assertEqual(stage_project.call_count, 3)
+            self.assertEqual(export_project.call_count, 4)
+            self.assertEqual(export_project.call_args.args[0], draft.project)
+            self.assertFalse(draft.directory.exists())
+            with urlopen(local["preview_url"] + asset, timeout=5) as response:
+                self.assertEqual(response.read().decode(), f"/{identifier}")
 
     def test_public_preview_requires_the_deployed_index(self):
         url = "https://example.github.io/project/inlay-previews/export/"
@@ -491,6 +526,9 @@ class PreviewSourceTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             project = Path(directory).resolve() / "My app"
             project.mkdir()
+            (project / EXPO_CLI).parent.mkdir(parents=True)
+            (project / EXPO_CLI).touch()
+            (project / "package.json").write_text("{}")
             original_config = project / "app.config.js"
             original_config.write_text("module.exports = { name: 'My app' };")
             output = project / "previews"
@@ -514,7 +552,7 @@ class PreviewSourceTests(unittest.TestCase):
                 (staged_export / "index.html").write_text("<p>My app</p>")
 
             with patch("scripts.preview_studio.run_expo", side_effect=fake_expo):
-                export_expo(project, destination, base_path)
+                export_expo(str(project), destination, base_path)
 
             self.assertEqual(original_config.read_text(), "module.exports = { name: 'My app' };")
             self.assertFalse((project / "app.config.json").exists())

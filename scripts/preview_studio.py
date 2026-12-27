@@ -2,7 +2,8 @@
 
 import argparse
 import base64
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from functools import partial
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -367,54 +368,92 @@ def publish_expo(staged_project, destination, base_path):
         raise PreviewError(f"Could not stage the Expo preview. {error}") from error
 
 
-def export_expo(project, destination, base_path):
+def stage_local_expo(project, scratch, output):
+    staged_project = scratch / project.name
+    excluded = {scratch, output} - {project}
+
+    def ignore(directory, names):
+        return {".git", ".expo"}.intersection(names) | {
+            path.name for path in excluded if path.parent == Path(directory)
+        }
+
     try:
-        with tempfile.TemporaryDirectory(prefix="inlay-expo-project-") as scratch:
-            scratch = Path(scratch).resolve()
-            staged_project = scratch / project.name
-            excluded = {scratch, destination.parent} - {project}
-
-            def ignore(directory, names):
-                return {".git", ".expo"}.intersection(names) | {
-                    path.name for path in excluded if path.parent == Path(directory)
-                }
-
-            shutil.copytree(project, staged_project, symlinks=True, ignore=ignore)
-            return publish_expo(staged_project, destination, base_path)
+        shutil.copytree(project, staged_project, symlinks=True, ignore=ignore)
     except OSError as error:
         raise PreviewError(f"Could not copy the Expo project. {error}") from error
+    return staged_project
 
 
-def export_github_expo(link, destination, base_path):
+def stage_github_expo(link, root):
     url = github_repo_url(link)
-    with tempfile.TemporaryDirectory(prefix="inlay-expo-github-") as scratch:
-        root = Path(scratch)
-        project = root / "app"
-        run_project_command(
-            [
-                "git", "-c", "credential.helper=", "-c", f"core.hooksPath={os.devnull}",
-                "clone", "--depth", "1", "--no-tags", "--template=", "--", url, str(project),
-            ],
-            root,
-            120,
-            "GitHub checkout",
-            {
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_ASKPASS": "",
-                "SSH_ASKPASS": "",
-            },
+    project = root / "app"
+    run_project_command(
+        [
+            "git", "-c", "credential.helper=", "-c", f"core.hooksPath={os.devnull}",
+            "clone", "--depth", "1", "--no-tags", "--template=", "--", url, str(project),
+        ],
+        root,
+        120,
+        "GitHub checkout",
+        {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ASKPASS": "",
+            "SSH_ASKPASS": "",
+        },
+    )
+    if not (project / "package.json").is_file() or not any(
+        (project / lockfile).is_file() for lockfile in ("package-lock.json", "npm-shrinkwrap.json")
+    ):
+        raise PreviewError("Use an Expo repository with package.json and an npm lockfile at its root.")
+    run_project_command(
+        ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+        project, 300, "Expo dependency installation", {"CI": "1"},
+    )
+    return expo_project(str(project))
+
+
+@dataclass
+class ExpoDraft:
+    directory: Path
+    project: Path
+    routes: frozenset[str]
+    exports: dict[str, Path] = field(default_factory=dict)
+
+    def for_pages(self, preview_id, base_path):
+        if base_path not in self.exports:
+            staging = Path(tempfile.mkdtemp(prefix="pages-", dir=self.directory))
+            destination = staging / preview_id
+            try:
+                pages = publish_expo(self.project, destination, base_path)
+                if not self.routes.issubset(page["path"] for page in pages):
+                    raise PreviewError("Expo generated different pages for this site. Build a new preview with the site selected.")
+            except PreviewError:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            self.exports[base_path] = destination
+        return self.exports[base_path]
+
+
+def export_expo(source, destination, base_path, *, draft_directory=None):
+    workspace = (
+        nullcontext(draft_directory) if draft_directory is not None
+        else tempfile.TemporaryDirectory(prefix="inlay-expo-project-")
+    )
+    with workspace as scratch:
+        scratch = Path(scratch).resolve()
+        source = source.strip()
+        project = (
+            stage_github_expo(source, scratch) if source.startswith(("http://", "https://"))
+            else stage_local_expo(expo_project(source), scratch, destination.parent)
         )
-        if not (project / "package.json").is_file() or not any(
-            (project / lockfile).is_file() for lockfile in ("package-lock.json", "npm-shrinkwrap.json")
-        ):
-            raise PreviewError("Use an Expo repository with package.json and an npm lockfile at its root.")
-        run_project_command(
-            ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
-            project, 300, "Expo dependency installation", {"CI": "1"},
+        pages = publish_expo(project, destination, base_path)
+        draft = (
+            ExpoDraft(scratch, project, frozenset(page["path"] for page in pages))
+            if draft_directory is not None else None
         )
-        return publish_expo(expo_project(str(project)), destination, base_path)
+        return pages, draft
 
 
 @dataclass(frozen=True)
@@ -434,6 +473,7 @@ class PagesPreview:
     site: Optional[PagesSite]
     path: str
     published_index: Optional[bytes] = None
+    expo_draft: Optional[ExpoDraft] = None
 
 
 def github_api(endpoint, description, *, method="GET", payload=None):
@@ -684,7 +724,7 @@ class PreviewFiles(SimpleHTTPRequestHandler):
 class StudioHandler(SimpleHTTPRequestHandler):
     def __init__(
         self, *args, executable, output, preview_origin, public_base, mount_path, build_lock, pages, pages_previews,
-        pages_creation, swift_build=None, **kwargs,
+        pages_creation, swift_build=None, preview_workspace=None, **kwargs,
     ):
         self.executable = executable
         self.output = output
@@ -695,6 +735,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.pages = pages
         self.pages_previews = pages_previews
         self.swift_build = swift_build
+        self.preview_workspace = preview_workspace
         self.pages_creation = pages_creation
         super().__init__(*args, directory=STUDIO, **kwargs)
 
@@ -796,6 +837,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="Wait for the current build or publication to finish.")
             return
+        draft_directory = None
         try:
             site = self.pages
             if repository.strip():
@@ -808,16 +850,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
             preview_id = uuid.uuid4().hex
             destination = self.output / preview_id
             expo_pages = []
+            expo_draft = None
             if kind == "expo":
                 path = f"{preview_id}/"
                 mount_path = site.mount_path if site else self.mount_path
                 base_path = mount_path + preview_id
                 preview_url = self.preview_origin + base_path[1:] + "/"
-                value = value.strip()
-                if value.startswith(("http://", "https://")):
-                    expo_pages = export_github_expo(value, destination, base_path)
-                else:
-                    expo_pages = export_expo(expo_project(value), destination, base_path)
+                if site is None and self.public_base is None:
+                    draft_directory = Path(tempfile.mkdtemp(prefix="expo-", dir=self.preview_workspace))
+                expo_pages, expo_draft = export_expo(value, destination, base_path, draft_directory=draft_directory)
             else:
                 path = f"{preview_id}/index.html"
                 preview_url = self.preview_origin + path
@@ -839,13 +880,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 else:
                     export_source(self.executable, swift_source(value), destination, swift_build=self.swift_build)
             pages = {}
-            if site or (kind != "expo" and self.public_base is None):
-                self.pages_previews[preview_id] = PagesPreview(site, path)
+            if site or self.public_base is None:
+                self.pages_previews[preview_id] = PagesPreview(site, path, expo_draft=expo_draft)
                 pages["publish_url"] = f"/api/previews/{preview_id}/publish"
                 if site:
                     pages.update(pages_repository=site.repository, pages_branch=site.branch)
-        except PreviewError as error:
-            self.reply(422, error=str(error), phase=error.phase)
+        except (PreviewError, OSError) as error:
+            if draft_directory is not None:
+                shutil.rmtree(draft_directory, ignore_errors=True)
+            self.reply(422, error=str(error), phase=getattr(error, "phase", None))
             return
         finally:
             self.build_lock.release()
@@ -881,10 +924,19 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 site = selected
             if site is None:
                 raise PreviewError("Choose or create a GitHub Pages site before publishing this preview.")
-            index = publish_to_pages(site, self.output / preview_id)
-            self.pages_previews[preview_id] = PagesPreview(site, preview.path, index)
+            if preview.published_index is None:
+                export = self.output / preview_id
+                if preview.expo_draft is not None:
+                    export = preview.expo_draft.for_pages(preview_id, site.mount_path + preview_id)
+                index = publish_to_pages(site, export)
+                self.pages_previews[preview_id] = PagesPreview(site, preview.path, index)
+                if preview.expo_draft is not None:
+                    shutil.rmtree(preview.expo_draft.directory, ignore_errors=True)
         except PreviewError as error:
             self.reply(422, error=str(error))
+            return
+        except OSError as error:
+            self.reply(422, error=f"Could not prepare the preview for GitHub Pages. {error}")
             return
         finally:
             self.build_lock.release()
@@ -951,7 +1003,7 @@ def main():
     mount_path = urlsplit(hosting_base).path if hosting_base else "/"
     pages_previews = {}
     preview_handler = partial(PreviewFiles, directory=output, mount_path=mount_path, pages_previews=pages_previews)
-    with tempfile.TemporaryDirectory(prefix="inlay-studio-swift-") as swift_directory, ThreadingHTTPServer(
+    with tempfile.TemporaryDirectory(prefix="inlay-studio-") as preview_workspace, ThreadingHTTPServer(
         (HOST, 0), preview_handler,
     ) as previews:
         handler = partial(
@@ -964,7 +1016,8 @@ def main():
             build_lock=threading.Lock(),
             pages=pages,
             pages_previews=pages_previews,
-            swift_build=SwiftBuildCache(swift_directory),
+            swift_build=SwiftBuildCache(preview_workspace),
+            preview_workspace=preview_workspace,
             pages_creation={},
         )
         with ThreadingHTTPServer((HOST, args.port), handler) as studio:

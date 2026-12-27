@@ -68,7 +68,7 @@ To use an existing site, enter `owner/repo` or the repository’s GitHub URL und
 inlay studio --pages owner/preview-site
 ```
 
-Select **Publish to GitHub Pages** after building your preview. For Swift and Xcode previews, you can connect a site after building and publish the preview you have open. For Expo, connect the site before building so the export uses the published asset paths. Studio adds the export to `inlay-previews/` on the publishing branch. When the deployed preview is available, Studio updates **Copy link** and **Copy embed code** to use the public URL. If deployment takes longer, select **Check public link** to check again.
+Select **Publish to GitHub Pages** after building your preview. You can choose a site before or after building. If you choose it after building an Expo preview, Studio exports the prepared project again with the public asset paths. Studio adds the export to `inlay-previews/` on the publishing branch. When the deployed preview is available, Studio updates **Copy link** and **Copy embed code** to use the public URL. If deployment takes longer, select **Check public link** to check again.
 
 GitHub accepts files up to 100 MiB and GitHub Pages limits published sites to 1 GB. For larger exports, use `--base-url` with another static host. [GitHub file limits](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) · [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 

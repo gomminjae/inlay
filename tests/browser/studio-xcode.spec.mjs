@@ -219,7 +219,7 @@ test("creates a public Pages site on the displayed account and publishes the ope
   expect(builds).toBe(1);
 });
 
-test("shares the selected Expo page before and after a Pages deployment", async ({ page, baseURL }) => {
+test("shares the selected Expo page after connecting a site to an open preview", async ({ page, baseURL }) => {
   const id = "b".repeat(32);
   const local = new URL(`/${id}/`, baseURL).href;
   const publicURL = `https://example.github.io/site/inlay-previews/${id}/`;
@@ -227,25 +227,27 @@ test("shares the selected Expo page before and after a Pages deployment", async 
   const statusPath = `/api/previews/${id}/publication`;
   let ready = false;
 
-  await page.route("**/api/previews", (route) => route.fulfill({
-    status: 201,
-    json: {
-      preview_url: local,
-      embed_url: local,
-      local_only: true,
-      folder: "/tmp/preview",
-      pages_repository: "example/site",
-      pages_branch: "main",
-      publish_url: publishPath,
-      expo_pages: [
-        { path: "explore/", label: "/explore" },
-        { path: "story/%ED%95%9C%EA%B8%80/", label: "/story/한글" },
-      ],
-    },
-  }));
-  await page.route(`**${publishPath}`, (route) => route.fulfill({
-    json: { embed_url: publicURL, status_url: statusPath },
-  }));
+  await page.route("**/api/previews", (route) => {
+    expect(route.request().postDataJSON().pagesRepository).toBeUndefined();
+    return route.fulfill({
+      status: 201,
+      json: {
+        preview_url: local,
+        embed_url: local,
+        local_only: true,
+        folder: "/tmp/preview",
+        publish_url: publishPath,
+        expo_pages: [
+          { path: "explore/", label: "/explore" },
+          { path: "story/%ED%95%9C%EA%B8%80/", label: "/story/한글" },
+        ],
+      },
+    });
+  });
+  await page.route(`**${publishPath}`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ pagesRepository: "example/site" });
+    return route.fulfill({ json: { embed_url: publicURL, status_url: statusPath } });
+  });
   await page.route(`**${statusPath}`, (route) => route.fulfill({
     json: { ready, embed_url: publicURL },
   }));
@@ -257,7 +259,6 @@ test("shares the selected Expo page before and after a Pages deployment", async 
   await page.goto("/");
   await page.getByLabel("Project type").selectOption("expo");
   await page.getByLabel("Local Expo project folder").fill("/tmp/demo");
-  await page.getByLabel("GitHub Pages repository (optional)").fill("example/site");
   await page.getByRole("button", { name: "Build preview", exact: true }).click();
 
   const selector = page.getByLabel("Preview page");
@@ -270,6 +271,7 @@ test("shares the selected Expo page before and after a Pages deployment", async 
   await expect(direct).toHaveAttribute("href", local + "explore/");
   await expect(link).toHaveValue(local + "explore/");
 
+  await page.getByLabel("GitHub Pages repository (optional)").fill("example/site");
   const waiting = page.waitForResponse(`**${statusPath}`);
   await page.getByRole("button", { name: "Publish to GitHub Pages" }).click();
   await waiting;

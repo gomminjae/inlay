@@ -296,7 +296,9 @@ async function publishPreview(result, preview) {
   }
   setWorking(true);
   error.hidden = true;
-  hosting.textContent = "Pushing this preview to GitHub Pages…";
+  hosting.textContent = preview.isExpo && repository
+    ? "Exporting and publishing this Expo preview for GitHub Pages…"
+    : "Pushing this preview to GitHub Pages…";
   try {
     const { status_url } = await postJSON(result.publish_url, { pagesRepository: repository });
     publication = { statusURL: status_url, preview };
