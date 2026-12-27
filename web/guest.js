@@ -56,16 +56,19 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
     files: await fetchBundleFiles(directory, bundleFiles),
     directories: Object.keys(bundles).map(bundlePath),
   }));
-  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, resources, metadata, fonts] = await Promise.all([
+  const compiledApp = fetch(`${directory}/${name}`).then((response) => {
+    if (!response.ok) {
+      throw new Error(`Could not load ${name} (${response.status}). Build the app before opening its preview.`);
+    }
+    return WebAssembly.compileStreaming(response);
+  });
+  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, module, resources, metadata, fonts] = await Promise.all([
     import(`${directory}/wasi/index.js`),
-    fetch(`${directory}/${name}`),
+    compiledApp,
     bundle,
     appResources,
     fontFiles,
   ]);
-  if (!response.ok) {
-    throw new Error(`Could not load ${name} (${response.status}). Build the app before opening its preview.`);
-  }
 
   let frame;
   const input = new OpenFile(new File(new Uint8Array()));
@@ -106,7 +109,6 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
     ))));
   }
   const wasi = new WASI(args, [], fds);
-  const module = await WebAssembly.compileStreaming(response);
   await readyToInitialize;
   let instance;
   const importedModules = new Set(WebAssembly.Module.imports(module).map(({ module }) => module));

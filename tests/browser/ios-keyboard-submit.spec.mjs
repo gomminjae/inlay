@@ -1,24 +1,39 @@
 import { expect, test } from "@playwright/test";
 import { openPreview } from "./preview.mjs";
 
-test("requests the Swift app while the browser renderer is still loading", async ({ page }, info) => {
+test("starts compiling the Swift app while the renderer and asset index are still loading", async ({ page }, info) => {
   const path = info.project.name.endsWith("-export") ? "/" : "/?app=ios";
-  let releaseRenderer;
-  const rendererGate = new Promise((resolve) => { releaseRenderer = resolve; });
-  const rendererWasm = "**/pkg/pilotclaw_engine_bg.wasm";
-  await page.route(rendererWasm, async (route) => {
-    await rendererGate;
-    await route.continue();
+  await page.addInitScript(() => {
+    const compileStreaming = WebAssembly.compileStreaming;
+    globalThis.swiftCompilationStarted = false;
+    WebAssembly.compileStreaming = (response, ...args) => {
+      if (response instanceof Response && new URL(response.url).pathname.endsWith("/pkg/ios/App.wasm")) {
+        globalThis.swiftCompilationStarted = true;
+      }
+      return compileStreaming(response, ...args);
+    };
   });
+  let releaseAssets;
+  const assetsGate = new Promise((resolve) => { releaseAssets = resolve; });
+  const rendererWasm = "**/pkg/pilotclaw_engine_bg.wasm";
+  const imageIndex = "**/pkg/ios/images.json";
+  for (const asset of [rendererWasm, imageIndex]) {
+    await page.route(asset, async (route) => {
+      await assetsGate;
+      await route.continue();
+    });
+  }
 
   try {
     await Promise.all([
       page.waitForRequest(rendererWasm),
+      page.waitForRequest(imageIndex),
       page.waitForRequest("**/pkg/ios/App.wasm", { timeout: 10_000 }),
       page.goto(path, { waitUntil: "domcontentloaded" }),
     ]);
+    await expect.poll(() => page.evaluate(() => globalThis.swiftCompilationStarted)).toBe(true);
   } finally {
-    releaseRenderer();
+    releaseAssets();
   }
 
   await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible({ timeout: 15_000 });

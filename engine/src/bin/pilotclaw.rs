@@ -1405,6 +1405,8 @@ let package = Package(
                 "--export=pilotclaw_app_gesture",
                 "-Xlinker",
                 "--strip-all",
+                "-Xlinker",
+                "--compress-relocations",
             ])
             .arg("-Xlinker")
             .arg(package.join("libpilotclaw_engine.a"))
