@@ -23,6 +23,8 @@ const project = document.getElementById("project");
 const xcodeProject = document.getElementById("xcode-project");
 const xcodeTarget = document.getElementById("xcode-target");
 const xcodeTargetField = document.getElementById("xcode-target-field");
+const pagesFields = document.getElementById("pages-fields");
+const pagesRepository = document.getElementById("pages-repository");
 const submit = document.getElementById("submit");
 const status = document.getElementById("status");
 const error = document.getElementById("error");
@@ -40,6 +42,17 @@ const folder = document.getElementById("folder");
 const copyStatus = document.getElementById("copy-status");
 let working = false;
 let publication;
+
+async function loadPublishingOptions() {
+  try {
+    const response = await fetch("/api/publishing");
+    if (response.ok) pagesFields.hidden = !(await response.json()).select_repository;
+  } catch {
+    // Local previews can still be built if publishing options are unavailable.
+  }
+}
+
+loadPublishingOptions();
 
 function loadExample() {
   source.value = example;
@@ -64,6 +77,7 @@ function updateProjectFields() {
   project.disabled = working || !isExpo;
   xcodeProject.disabled = working || !isXcode;
   xcodeTarget.disabled = working || !isXcode || !targetsLoaded;
+  pagesRepository.disabled = working;
   submit.textContent = isXcode && !targetsLoaded ? "Find app targets" : "Build preview";
   submit.disabled = working || (isXcode && targetsLoaded && !xcodeTarget.value);
   kind.disabled = working;
@@ -88,6 +102,7 @@ xcodeTarget.addEventListener("change", () => {
   clearStatus();
   updateProjectFields();
 });
+pagesRepository.addEventListener("input", clearStatus);
 updateProjectFields();
 
 function setWorking(value) {
@@ -217,7 +232,7 @@ function showPreview(result, isExpo) {
     hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public link.`;
   } else {
     hosting.textContent = result.local_only
-      ? "This code points to your local preview. Set an HTTPS base URL and host the export to share it."
+      ? "This link stays local. Enter a GitHub Pages repository before building, or host the export at an HTTPS base URL."
       : "Host the export at the configured HTTPS URL before using this code.";
   }
   folder.textContent = `Export folder: ${result.folder}`;
@@ -232,6 +247,9 @@ form.addEventListener("submit", async (event) => {
   const discovery = isXcode && xcodeTarget.options.length === 0;
   const value = isXcode ? xcodeProject.value : isExpo ? project.value : source.value;
   const payload = { kind: kind.value, source: value };
+  if (!discovery && !pagesFields.hidden && pagesRepository.value.trim()) {
+    payload.pagesRepository = pagesRepository.value.trim();
+  }
   if (isXcode && !discovery) {
     const selected = xcodeTarget.selectedOptions[0];
     if (!selected?.value) return;
@@ -252,6 +270,7 @@ form.addEventListener("submit", async (event) => {
     const result = await response.json();
     if (!response.ok) {
       const failures = {
+        "publishing": "Could not connect GitHub Pages",
         "source": "Source import failed",
         "swift-build": "WebAssembly build failed",
         "first-screen": "First screen failed to render",

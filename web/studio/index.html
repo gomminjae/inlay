@@ -43,6 +43,11 @@
         <input id="project" name="project" required disabled type="text" placeholder="~/projects/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="project-help">
         <p id="project-help" class="hint">Use a local app with dependencies installed, or a public GitHub repository with an npm lockfile. Build projects you trust, since Expo runs project code on this computer.</p>
       </div>
+      <div id="pages-fields" hidden>
+        <label for="pages-repository">GitHub Pages repository (optional)</label>
+        <input id="pages-repository" type="text" placeholder="owner/preview-site" spellcheck="false" autocapitalize="off" aria-describedby="pages-help">
+        <p id="pages-help" class="hint">Enter a repository with public GitHub Pages to publish a shareable link. Sign in with <code>gh auth login</code> first.</p>
+      </div>
       <div class="actions">
         <button id="submit" type="submit">Build preview</button>
         <span id="status" role="status"></span>

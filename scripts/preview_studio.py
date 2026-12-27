@@ -328,17 +328,26 @@ class PagesSite:
     source_path: str
     base_url: str
 
+    @property
+    def mount_path(self):
+        return urlsplit(self.base_url).path
+
 
 @dataclass
 class PagesPreview:
+    site: PagesSite
     path: str
     published_index: bytes | None = None
 
 
 def github_pages_site(repository):
-    if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repository):
-        raise PreviewError("Use --pages OWNER/REPO for a GitHub Pages repository.")
-    remote = github_repo_url(f"https://github.com/{repository}")
+    repository = repository.strip()
+    if re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repository):
+        repository = f"https://github.com/{repository}"
+    try:
+        remote = github_repo_url(repository)
+    except PreviewError:
+        raise PreviewError("Enter a GitHub Pages repository as owner/repo or its GitHub URL.") from None
     repository = urlsplit(remote).path[1:].removesuffix(".git")
     raw = run_project_command(
         ["gh", "api", "--hostname", "github.com", f"repos/{repository}/pages"],
@@ -371,7 +380,7 @@ def pages_git(directory, *arguments):
 
 def publish_to_pages(site, export):
     if github_pages_site(site.repository) != site:
-        raise PreviewError("The GitHub Pages settings changed. Restart Studio and rebuild the preview.")
+        raise PreviewError("The GitHub Pages settings changed. Reconnect the repository and rebuild the preview.")
     if export.is_symlink() or not (export / "index.html").is_file():
         raise PreviewError("Build a preview before publishing to GitHub Pages.")
     try:
@@ -432,12 +441,20 @@ def public_preview_ready(url, published_index):
 class PreviewFiles(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm"}
 
-    def __init__(self, *args, mount_path, **kwargs):
+    def __init__(self, *args, mount_path, pages_previews, **kwargs):
         self.mount_path = unquote(mount_path)
+        self.pages_previews = pages_previews
         super().__init__(*args, **kwargs)
 
     def translate_path(self, path):
         decoded = unquote(urlsplit(path).path)
+        # Expo requests the selected site's asset paths from the local preview too.
+        for segment in decoded.split("/"):
+            preview = self.pages_previews.get(segment)
+            if preview:
+                relative_path = decoded.removeprefix(unquote(preview.site.mount_path))
+                if relative_path.partition("/")[0] == segment:
+                    return super().translate_path("/" + quote(relative_path))
         if self.mount_path != "/" and decoded.startswith(self.mount_path):
             path = "/" + quote(decoded[len(self.mount_path):])
         return super().translate_path(path)
@@ -483,6 +500,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=STUDIO, **kwargs)
 
     def do_GET(self):
+        if self.path == "/api/publishing":
+            if self.headers.get("Host") != f"{HOST}:{self.server.server_port}":
+                self.reply(403, error="Open the studio from its local address.")
+                return
+            self.reply(200, select_repository=self.pages is None and self.public_base is None)
+            return
         self.serve_studio(super().do_GET)
 
     def do_HEAD(self):
@@ -542,15 +565,28 @@ class StudioHandler(SimpleHTTPRequestHandler):
         except ValueError:
             self.reply(400, error="Enter Swift source, an Xcode project, or an Expo project.")
             return
+        repository = payload.get("pagesRepository", "")
+        if not isinstance(repository, str):
+            self.reply(400, error="Enter a GitHub Pages repository as owner/repo or its GitHub URL.", phase="publishing")
+            return
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="Wait for the current build or publication to finish.")
             return
         try:
+            site = self.pages
+            if repository.strip():
+                if self.pages or self.public_base:
+                    raise PreviewError("Studio already has a publishing destination from its launch options.", phase="publishing")
+                try:
+                    site = github_pages_site(repository)
+                except PreviewError as error:
+                    raise PreviewError(str(error), phase="publishing") from error
             preview_id = uuid.uuid4().hex
             destination = self.output / preview_id
             if kind == "expo":
                 path = f"{preview_id}/"
-                base_path = self.mount_path + preview_id
+                mount_path = site.mount_path if site else self.mount_path
+                base_path = mount_path + preview_id
                 preview_url = self.preview_origin + base_path[1:] + "/"
                 value = value.strip()
                 if value.startswith(("http://", "https://")):
@@ -573,11 +609,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 else:
                     export_source(self.executable, swift_source(value), destination)
             pages = {}
-            if self.pages:
-                self.pages_previews[preview_id] = PagesPreview(path)
+            if site:
+                self.pages_previews[preview_id] = PagesPreview(site, path)
                 pages = {
-                    "pages_repository": self.pages.repository,
-                    "pages_branch": self.pages.branch,
+                    "pages_repository": site.repository,
+                    "pages_branch": site.branch,
                     "publish_url": f"/api/previews/{preview_id}/publish",
                 }
         except PreviewError as error:
@@ -596,14 +632,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def publish_preview(self, preview_id):
         preview = self.pages_previews.get(preview_id)
-        if not self.pages or preview is None:
+        if preview is None:
             self.reply(404, error="Build this preview in the current Studio session before publishing it.")
             return
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="Wait for the current build or publication to finish.")
             return
         try:
-            preview.published_index = publish_to_pages(self.pages, self.output / preview_id)
+            preview.published_index = publish_to_pages(preview.site, self.output / preview_id)
         except PreviewError as error:
             self.reply(422, error=str(error))
             return
@@ -611,16 +647,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.build_lock.release()
         self.reply(
             200,
-            embed_url=self.pages.base_url + preview.path,
+            embed_url=preview.site.base_url + preview.path,
             status_url=f"/api/previews/{preview_id}/publication",
         )
 
     def check_publication(self, preview_id):
         preview = self.pages_previews.get(preview_id)
-        if not self.pages or preview is None or preview.published_index is None:
+        if preview is None or preview.published_index is None:
             self.reply(404, error="Publish this preview before checking its public link.")
             return
-        url = self.pages.base_url + preview.path
+        url = preview.site.base_url + preview.path
         if public_preview_ready(url, preview.published_index):
             self.reply(200, ready=True, embed_url=url)
         else:
@@ -670,7 +706,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     hosting_base = pages.base_url if pages else args.base_url
     mount_path = urlsplit(hosting_base).path if hosting_base else "/"
-    preview_handler = partial(PreviewFiles, directory=output, mount_path=mount_path)
+    pages_previews = {}
+    preview_handler = partial(PreviewFiles, directory=output, mount_path=mount_path, pages_previews=pages_previews)
     with ThreadingHTTPServer((HOST, 0), preview_handler) as previews:
         handler = partial(
             StudioHandler,
@@ -681,7 +718,7 @@ def main():
             mount_path=mount_path,
             build_lock=threading.Lock(),
             pages=pages,
-            pages_previews={},
+            pages_previews=pages_previews,
         )
         with ThreadingHTTPServer((HOST, args.port), handler) as studio:
             threading.Thread(target=previews.serve_forever, daemon=True).start()

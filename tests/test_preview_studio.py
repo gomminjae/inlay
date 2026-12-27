@@ -1,15 +1,23 @@
 from argparse import ArgumentTypeError
+from contextlib import ExitStack
+from functools import partial
+from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 from scripts.preview_studio import (
     GITHUB_MAX_FILE_BYTES,
+    HOST,
     PreviewError,
+    PreviewFiles,
     PagesSite,
+    StudioHandler,
     expo_project,
     export_ios,
     export_expo,
@@ -125,15 +133,76 @@ class PreviewSourceTests(unittest.TestCase):
             "html_url": "https://example.github.io/project/",
             "source": {"branch": "gh-pages", "path": "/docs"},
         }
-        with patch("scripts.preview_studio.run_project_command", return_value=json.dumps(site)):
-            self.assertEqual(
-                github_pages_site("example/project"),
-                PagesSite("example/project", "gh-pages", "/docs", "https://example.github.io/project/inlay-previews/"),
-            )
+        expected = PagesSite("example/project", "gh-pages", "/docs", "https://example.github.io/project/inlay-previews/")
+        for repository in ("example/project", "https://github.com/example/project"):
+            with patch("scripts.preview_studio.run_project_command", return_value=json.dumps(site)) as run:
+                self.assertEqual(github_pages_site(repository), expected)
+                self.assertEqual(run.call_args.args[0][-1], "repos/example/project/pages")
         for overrides in ({"build_type": "workflow"}, {"public": False}):
             with patch("scripts.preview_studio.run_project_command", return_value=json.dumps(site | overrides)):
                 with self.assertRaisesRegex(PreviewError, "public GitHub Pages site"):
                     github_pages_site("example/project")
+
+    def test_studio_pins_each_expo_export_to_its_pages_repository(self):
+        first = PagesSite("example/first", "gh-pages", "/", "https://example.github.io/first/inlay-previews/")
+        second = PagesSite("example/second", "site", "/docs", "https://example.github.io/second/inlay-previews/")
+        sites = {first.repository: first, second.repository: second}
+        state = {}
+
+        def export(_source, destination, base_path):
+            asset = destination / "_expo/static/web/index.js"
+            asset.parent.mkdir(parents=True)
+            asset.write_text(base_path)
+            (destination / "index.html").write_text(f'<script src="{base_path}/_expo/static/web/index.js"></script>')
+
+        with TemporaryDirectory() as directory, ExitStack() as stack:
+            output = Path(directory).resolve()
+
+            def serve(handler, **settings):
+                server = stack.enter_context(ThreadingHTTPServer((HOST, 0), partial(handler, **settings)))
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                stack.callback(server.shutdown)
+                return f"http://{HOST}:{server.server_port}"
+
+            preview_origin = serve(PreviewFiles, directory=output, mount_path="/", pages_previews=state)
+            studio = serve(
+                StudioHandler, executable="inlay", output=output, preview_origin=preview_origin + "/",
+                public_base=None, mount_path="/", build_lock=threading.Lock(), pages=None, pages_previews=state,
+            )
+
+            def post(path, **data):
+                request = Request(studio + path, data=json.dumps(data).encode(), headers={
+                    "Content-Type": "application/json",
+                    "Origin": studio,
+                })
+                with urlopen(request, timeout=5) as response:
+                    return json.load(response)
+
+            stack.enter_context(patch("http.server.BaseHTTPRequestHandler.log_message"))
+            stack.enter_context(patch("scripts.preview_studio.github_pages_site", side_effect=sites.__getitem__))
+            stack.enter_context(patch("scripts.preview_studio.export_github_expo", side_effect=export))
+            push = stack.enter_context(patch("scripts.preview_studio.publish_to_pages", return_value=b"index"))
+            ready = stack.enter_context(patch("scripts.preview_studio.public_preview_ready", return_value=True))
+            with urlopen(studio + "/api/publishing", timeout=5) as response:
+                self.assertTrue(json.load(response)["select_repository"])
+
+            project = {"kind": "expo", "source": "https://github.com/example/app"}
+            preview_one = post("/api/previews", **project, pagesRepository=first.repository)
+            preview_two = post("/api/previews", **project, pagesRepository=second.repository)
+            local = post("/api/previews", **project)
+            self.assertNotIn("publish_url", local)
+            for preview, site in ((preview_one, first), (preview_two, second)):
+                identifier = Path(preview["folder"]).name
+                base_path = f"{site.mount_path}{identifier}"
+                self.assertEqual(preview["pages_repository"], site.repository)
+                self.assertEqual(preview["preview_url"], f"{preview_origin}{base_path}/")
+                with urlopen(f"{preview_origin}{base_path}/_expo/static/web/index.js", timeout=5) as response:
+                    self.assertEqual(response.read().decode(), base_path)
+                published = post(preview["publish_url"])
+                push.assert_called_with(site, output / identifier)
+                public_url = f"{site.base_url}{identifier}/"
+                self.assertEqual(post(published["status_url"]), {"ready": True, "embed_url": public_url})
+                ready.assert_called_with(public_url, b"index")
 
     def test_public_preview_requires_the_deployed_index(self):
         url = "https://example.github.io/project/inlay-previews/export/"

@@ -54,13 +54,13 @@ GitHub imports check out the repository's default branch and expect the Expo app
 
 Inlay uses the project's installed Expo CLI to run a Metro web export in a temporary copy. The preview needs a standalone project with browser-compatible modules and routes that can run on a static host. For projects configured with `web.output: "server"`, Inlay exports the preview in `static` mode. API routes and request-time rendering require a separate server. [Expo web export](https://docs.expo.dev/guides/publishing-websites/)
 
-For a public iframe, set `--base-url` before building. Upload the output directory to that address and keep the generated folder names so the app can find its bundled assets. When using Expo Router, configure your static host for the app's [web output mode](https://docs.expo.dev/guides/publishing-websites/).
+For a custom static host, set `--base-url` before building. Upload the output directory to that address and keep the generated folder names so the app can find its bundled assets. When using Expo Router, configure your static host for the app's [web output mode](https://docs.expo.dev/guides/publishing-websites/).
 
 ### Publish previews to GitHub Pages
 
 In a static site repository you can push to, configure public GitHub Pages to **Deploy from a branch** and put an empty `.nojekyll` file in its publishing folder. Use the repo's root or its `docs/` folder. GitHub Pages uses this file to serve bundles such as Expo's `_expo` directory. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
-Sign in with `gh auth login`, configure your Git commit identity, and start Studio with that site's repository.
+Sign in with `gh auth login` and configure your Git commit identity. Start `inlay studio`, then enter the destination under **GitHub Pages repository** before building. Use `owner/repo` or paste the repository’s GitHub URL. To set the destination when launching Studio, use `--pages`.
 
 ```sh
 inlay studio --pages owner/preview-site

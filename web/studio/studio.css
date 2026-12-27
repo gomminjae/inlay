@@ -152,7 +152,7 @@ iframe {
     gap: 16px;
     padding: 0 16px 24px;
   }
-  #xcode-project, #xcode-target { font-size: 1rem; }
+  #xcode-project, #xcode-target, #pages-repository { font-size: 1rem; }
   .preview { min-height: 300px; }
   .preview:has(iframe:not([hidden])) { min-height: 0; }
 }

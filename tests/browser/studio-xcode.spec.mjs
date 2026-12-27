@@ -83,7 +83,7 @@ test("runs a workspace app with dependencies in another Xcode project", async ({
   await page.screenshot({ path: info.outputPath("studio-workspace.png"), fullPage: true });
 });
 
-test("keeps the local link until GitHub Pages serves the preview", async ({ page, baseURL }) => {
+test("selects a Pages repository and keeps the local link until deployment", async ({ page, baseURL }) => {
   const id = "a".repeat(32);
   const previewURL = new URL("/preview/index.html", baseURL).href;
   const publicURL = `https://example.github.io/site/inlay-previews/${id}/index.html`;
@@ -92,18 +92,22 @@ test("keeps the local link until GitHub Pages serves the preview", async ({ page
   let pushes = 0;
   let checks = 0;
 
-  await page.route("**/api/previews", (route) => route.fulfill({
-    status: 201,
-    json: {
-      preview_url: previewURL,
-      embed_url: previewURL,
-      local_only: true,
-      folder: "/tmp/preview",
-      pages_repository: "example/site",
-      pages_branch: "gh-pages",
-      publish_url: publishPath,
-    },
-  }));
+  const repository = "https://github.com/example/site";
+  await page.route("**/api/previews", (route) => {
+    expect(route.request().postDataJSON().pagesRepository).toBe(repository);
+    return route.fulfill({
+      status: 201,
+      json: {
+        preview_url: previewURL,
+        embed_url: previewURL,
+        local_only: true,
+        folder: "/tmp/preview",
+        pages_repository: "example/site",
+        pages_branch: "gh-pages",
+        publish_url: publishPath,
+      },
+    });
+  });
   await page.route(`**${publishPath}`, (route) => {
     pushes += 1;
     return route.fulfill({ json: { embed_url: publicURL, status_url: statusPath } });
@@ -116,6 +120,7 @@ test("keeps the local link until GitHub Pages serves the preview", async ({ page
   });
 
   await page.goto("/");
+  await page.getByLabel("GitHub Pages repository (optional)", { exact: true }).fill(repository);
   await page.getByRole("button", { name: "Build preview", exact: true }).click();
   const link = page.getByLabel("Preview link", { exact: true });
   const embed = page.getByLabel("Embed code", { exact: true });
