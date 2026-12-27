@@ -1,6 +1,29 @@
 import { expect, test } from "@playwright/test";
 import { openPreview } from "./preview.mjs";
 
+test("requests the Swift app while the browser renderer is still loading", async ({ page }, info) => {
+  const path = info.project.name.endsWith("-export") ? "/" : "/?app=ios";
+  let releaseRenderer;
+  const rendererGate = new Promise((resolve) => { releaseRenderer = resolve; });
+  const rendererWasm = "**/pkg/pilotclaw_engine_bg.wasm";
+  await page.route(rendererWasm, async (route) => {
+    await rendererGate;
+    await route.continue();
+  });
+
+  try {
+    await Promise.all([
+      page.waitForRequest(rendererWasm),
+      page.waitForRequest("**/pkg/ios/App.wasm", { timeout: 10_000 }),
+      page.goto(path, { waitUntil: "domcontentloaded" }),
+    ]);
+  } finally {
+    releaseRenderer();
+  }
+
+  await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible({ timeout: 15_000 });
+});
+
 test("uses keyboard hints and submits text and secure fields through the correct scope", async ({ page }, info) => {
   const path = info.project.name.endsWith("-export") ? "/" : "/?app=ios";
   const email = page.getByRole("textbox", { name: "Email" });

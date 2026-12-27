@@ -45,7 +45,7 @@ async function fetchBundleFiles(directory, filenames) {
   }));
 }
 
-export async function loadGuest(directory, name, framePrefix = "", imports = {}, appResources) {
+export async function loadGuest(directory, name, framePrefix = "", imports = {}, appResources, { readyToInitialize } = {}) {
   const fontFiles = appResources?.then(({ fonts = [] }) => Promise.all(fonts.map(async (path) => {
     const url = bundlePath(path).map(encodeURIComponent).join("/");
     const font = await fetch(`${directory}/${url}`);
@@ -107,6 +107,7 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
   }
   const wasi = new WASI(args, [], fds);
   const module = await WebAssembly.compileStreaming(response);
+  await readyToInitialize;
   let instance;
   const importedModules = new Set(WebAssembly.Module.imports(module).map(({ module }) => module));
   const store = importedModules.has("pilotclaw_store")
