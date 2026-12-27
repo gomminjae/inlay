@@ -405,6 +405,20 @@ class PreviewSourceTests(unittest.TestCase):
                         publish_to_pages(site, export)
                     git.assert_not_called()
 
+    def test_preview_asset_transfer_handles_client_disconnects(self):
+        handler = object.__new__(PreviewFiles)
+        for error in (BrokenPipeError(), ConnectionResetError()):
+            with self.subTest(error=error), patch(
+                "http.server.SimpleHTTPRequestHandler.copyfile", side_effect=error,
+            ):
+                handler.close_connection = False
+                handler.copyfile(None, None)
+                self.assertTrue(handler.close_connection)
+
+        with patch("http.server.SimpleHTTPRequestHandler.copyfile", side_effect=OSError("Read failed")):
+            with self.assertRaisesRegex(OSError, "Read failed"):
+                handler.copyfile(None, None)
+
     def test_expo_pages_have_portable_urls_for_only_prerendered_app_routes(self):
         base = "/docs/previews/sample"
         html = f"<script defer src='{base}/_expo/static/js/web/entry.js'></script>"

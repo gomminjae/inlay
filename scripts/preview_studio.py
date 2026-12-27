@@ -669,6 +669,13 @@ class PreviewFiles(SimpleHTTPRequestHandler):
                     self.path = "/" + quote(page.relative_to(directory).as_posix())
         return super().send_head()
 
+    def copyfile(self, source, outputfile):
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError):
+            # Leaving a preview can cancel asset requests already in flight.
+            self.close_connection = True
+
     def list_directory(self, path):
         self.send_error(404)
         return None
