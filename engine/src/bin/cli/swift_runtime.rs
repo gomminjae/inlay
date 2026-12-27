@@ -161,6 +161,19 @@ fn archive(path: &Path, objects: &mut [PathBuf]) -> Result<()> {
             .output()?,
         "Archiving the precompiled Swift runtime",
     )?;
+    // The final guest link strips debug info. Keep it out of the shipped archive too.
+    match swift_command("llvm-objcopy")
+        .arg("--strip-debug")
+        .arg(path)
+        .output()
+    {
+        Ok(output) => checked(
+            output,
+            "Removing debug info from the precompiled Swift archive",
+        )?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     Ok(())
 }
 
