@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from typing import Optional
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 import uuid
 import webbrowser
@@ -344,7 +345,7 @@ class PagesSite:
 class PagesPreview:
     site: PagesSite
     path: str
-    published_index: bytes | None = None
+    published_index: Optional[bytes] = None
 
 
 def github_pages_site(repository):
