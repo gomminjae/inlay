@@ -144,10 +144,15 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   expect(checks).toBe(3);
 });
 
-test("creates a public Pages site on the displayed account before building", async ({ page, baseURL }) => {
+test("creates a public Pages site on the displayed account and publishes the open Swift preview", async ({ page, baseURL }) => {
   let accountChecks = 0;
   let creations = 0;
   let builds = 0;
+  const id = "c".repeat(32);
+  const preview = new URL("/preview/index.html", baseURL).href;
+  const publicURL = `https://example.github.io/preview-site/inlay-previews/${id}/index.html`;
+  const publishPath = `/api/previews/${id}/publish`;
+  const statusPath = `/api/previews/${id}/publication`;
   await page.route("**/api/pages/account", (route) => {
     accountChecks += 1;
     return accountChecks === 1
@@ -163,8 +168,7 @@ test("creates a public Pages site on the displayed account before building", asy
   });
   await page.route("**/api/previews", (route) => {
     builds += 1;
-    expect(route.request().postDataJSON().pagesRepository).toBe("example/preview-site");
-    const preview = new URL("/preview/index.html", baseURL).href;
+    expect(route.request().postDataJSON().pagesRepository).toBeUndefined();
     return route.fulfill({
       status: 201,
       json: {
@@ -172,14 +176,28 @@ test("creates a public Pages site on the displayed account before building", asy
         embed_url: preview,
         folder: "/tmp/preview",
         local_only: true,
-        pages_repository: "example/preview-site",
-        pages_branch: "main",
-        publish_url: "/api/previews/fake/publish",
+        publish_url: publishPath,
       },
     });
   });
+  await page.route(`**${publishPath}`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ pagesRepository: "example/preview-site" });
+    return route.fulfill({ json: { embed_url: publicURL, status_url: statusPath } });
+  });
+  await page.route(`**${statusPath}`, (route) => route.fulfill({
+    json: { ready: true, embed_url: publicURL },
+  }));
 
   await page.goto("/");
+  await page.getByRole("button", { name: "Build preview", exact: true }).click();
+  const publish = page.getByRole("button", { name: "Publish to GitHub Pages" });
+  const repository = page.getByLabel("GitHub Pages repository (optional)");
+  const previewFrame = page.locator("#preview");
+  const previewLink = page.getByLabel("Preview link", { exact: true });
+  const localLink = `${preview}?width=390&height=560`;
+  await expect(previewLink).toHaveValue(localLink);
+  await publish.click();
+  await expect(repository).toBeFocused();
   await page.getByText("Set up a new Pages site").click();
   await expect(page.getByText("Sign into GitHub CLI.")).toBeVisible();
   await page.getByRole("button", { name: "Check GitHub account" }).click();
@@ -192,12 +210,12 @@ test("creates a public Pages site on the displayed account before building", asy
   await expect(page.getByText("example/preview-site was created. Try again.")).toBeVisible();
   await create.click();
   await expect(page.getByText("Pages site connected.")).toBeVisible();
-  await expect(page.getByLabel("GitHub Pages repository (optional)")).toHaveValue("example/preview-site");
+  await expect(repository).toHaveValue("example/preview-site");
   expect(creations).toBe(2);
-  expect(builds).toBe(0);
-
-  await page.getByRole("button", { name: "Build preview", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Publish to GitHub Pages" })).toBeVisible();
+  await expect(previewLink).toHaveValue(localLink);
+  await publish.click();
+  await expect(previewLink).toHaveValue(`${publicURL}?width=390&height=560`);
+  await expect(previewFrame).toHaveAttribute("src", localLink);
   expect(builds).toBe(1);
 });
 

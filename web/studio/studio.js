@@ -286,14 +286,20 @@ async function checkPublication(current) {
 
 checkPublicLink.addEventListener("click", () => checkPublication(publication));
 
-async function publishPreview(url, preview) {
+async function publishPreview(result, preview) {
   if (working) return;
+  const repository = result.pages_repository ? undefined : pagesRepository.value.trim();
+  if (repository === "") {
+    hosting.textContent = "Choose or create a GitHub Pages site, then publish this preview.";
+    pagesRepository.focus();
+    return;
+  }
   setWorking(true);
   error.hidden = true;
   hosting.textContent = "Pushing this preview to GitHub Pages…";
   try {
-    const result = await postJSON(url);
-    publication = { statusURL: result.status_url, preview };
+    const { status_url } = await postJSON(result.publish_url, { pagesRepository: repository });
+    publication = { statusURL: status_url, preview };
     publish.hidden = true;
   } catch (failure) {
     hosting.textContent = "Publishing failed. Your local preview is still available.";
@@ -319,9 +325,12 @@ function showPreview(result, isExpo) {
   frame.hidden = false;
   empty.hidden = true;
   publish.hidden = !result.publish_url;
-  publish.onclick = result.publish_url ? () => publishPreview(result.publish_url, preview) : null;
+  publish.onclick = result.publish_url ? () => publishPreview(result, preview) : null;
   if (result.pages_repository) {
     hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public link.`;
+  } else if (result.publish_url) {
+    pagesFields.hidden = false;
+    hosting.textContent = "Choose or create a GitHub Pages site, then publish this preview.";
   } else {
     hosting.textContent = result.local_only
       ? "This link stays local. Enter a GitHub Pages repository before building, or host the export at an HTTPS base URL."

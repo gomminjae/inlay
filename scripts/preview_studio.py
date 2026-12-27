@@ -429,9 +429,9 @@ class PagesSite:
         return urlsplit(self.base_url).path
 
 
-@dataclass
+@dataclass(frozen=True)
 class PagesPreview:
-    site: PagesSite
+    site: Optional[PagesSite]
     path: str
     published_index: Optional[bytes] = None
 
@@ -638,7 +638,7 @@ class PreviewFiles(SimpleHTTPRequestHandler):
         # Expo requests the selected site's asset paths from the local preview too.
         for segment in decoded.split("/"):
             preview = self.pages_previews.get(segment)
-            if preview:
+            if preview and preview.site:
                 relative_path = decoded.removeprefix(unquote(preview.site.mount_path))
                 if relative_path.partition("/")[0] == segment:
                     return super().translate_path("/" + quote(relative_path))
@@ -744,7 +744,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if publication:
             preview_id, action = publication.groups()
             if action == "publish":
-                self.publish_preview(preview_id)
+                self.publish_preview(preview_id, payload.get("pagesRepository", ""))
             else:
                 self.check_publication(preview_id)
             return
@@ -839,13 +839,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 else:
                     export_source(self.executable, swift_source(value), destination, swift_build=self.swift_build)
             pages = {}
-            if site:
+            if site or (kind != "expo" and self.public_base is None):
                 self.pages_previews[preview_id] = PagesPreview(site, path)
-                pages = {
-                    "pages_repository": site.repository,
-                    "pages_branch": site.branch,
-                    "publish_url": f"/api/previews/{preview_id}/publish",
-                }
+                pages["publish_url"] = f"/api/previews/{preview_id}/publish"
+                if site:
+                    pages.update(pages_repository=site.repository, pages_branch=site.branch)
         except PreviewError as error:
             self.reply(422, error=str(error), phase=error.phase)
             return
@@ -861,16 +859,30 @@ class StudioHandler(SimpleHTTPRequestHandler):
             **pages,
         )
 
-    def publish_preview(self, preview_id):
-        preview = self.pages_previews.get(preview_id)
-        if preview is None:
-            self.reply(404, error="Build this preview in the current Studio session before publishing it.")
+    def publish_preview(self, preview_id, repository):
+        if not isinstance(repository, str):
+            self.reply(400, error="Enter a GitHub Pages repository as owner/repo or its GitHub URL.")
             return
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="Wait for the current build or publication to finish.")
             return
         try:
-            preview.published_index = publish_to_pages(preview.site, self.output / preview_id)
+            preview = self.pages_previews.get(preview_id)
+            if preview is None:
+                self.reply(404, error="Build this preview in the current Studio session before publishing it.")
+                return
+            site = preview.site
+            if repository.strip():
+                selected = github_pages_site(repository)
+                if site is not None and site != selected:
+                    raise PreviewError(
+                        f"This preview is connected to {site.repository}. Build a new preview to change its destination."
+                    )
+                site = selected
+            if site is None:
+                raise PreviewError("Choose or create a GitHub Pages site before publishing this preview.")
+            index = publish_to_pages(site, self.output / preview_id)
+            self.pages_previews[preview_id] = PagesPreview(site, preview.path, index)
         except PreviewError as error:
             self.reply(422, error=str(error))
             return
@@ -878,13 +890,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.build_lock.release()
         self.reply(
             200,
-            embed_url=preview.site.base_url + preview.path,
+            embed_url=site.base_url + preview.path,
             status_url=f"/api/previews/{preview_id}/publication",
         )
 
     def check_publication(self, preview_id):
         preview = self.pages_previews.get(preview_id)
-        if preview is None or preview.published_index is None:
+        if preview is None or preview.site is None or preview.published_index is None:
             self.reply(404, error="Publish this preview before checking its public link.")
             return
         url = preview.site.base_url + preview.path
