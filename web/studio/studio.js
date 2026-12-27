@@ -308,7 +308,7 @@ async function publishPreview(result, preview) {
   }
   setWorking(true);
   error.hidden = true;
-  hosting.textContent = preview.isExpo && repository
+  hosting.textContent = preview.isExpo && !result.pages_repository
     ? "Exporting and publishing this Expo preview for GitHub Pages…"
     : "Pushing this preview to GitHub Pages…";
   try {
@@ -344,7 +344,7 @@ function showPreview(result, isExpo) {
     hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public link.`;
   } else if (result.publish_url) {
     pagesFields.hidden = false;
-    hosting.textContent = "Choose or create a GitHub Pages site, then publish this preview.";
+    hosting.textContent = "This link stays local until GitHub Pages finishes deploying.";
   } else {
     hosting.textContent = result.local_only
       ? "This link stays local. Enter a GitHub Pages repository before building, or host the export at an HTTPS base URL."
@@ -362,7 +362,7 @@ form.addEventListener("submit", async (event) => {
   const discovery = isXcode && xcodeTarget.options.length === 0;
   const value = isXcode ? xcodeProject.value : isExpo ? project.value : source.value;
   const payload = { kind: kind.value, source: value };
-  if (!discovery && !pagesFields.hidden && pagesRepository.value.trim()) {
+  if (isExpo && !pagesFields.hidden && pagesRepository.value.trim()) {
     payload.pagesRepository = pagesRepository.value.trim();
   }
   if (isXcode && !discovery) {

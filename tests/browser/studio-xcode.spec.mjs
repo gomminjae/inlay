@@ -75,6 +75,7 @@ test("runs a workspace app with dependencies in another Xcode project", async ({
   await page.setViewportSize({ width: 1280, height: 880 });
   await openStudio(page);
   await findTargets(page, fixture("xcode-dependencies/DependencyPreview.xcworkspace"));
+  await page.getByLabel("GitHub Pages repository (optional)").fill("invalid Pages repository");
   await buildTarget(page, "WorkspacePreview");
   const preview = page.frameLocator("#preview");
   const advance = preview.getByRole("button", { name: "Advance to 1", exact: true });
@@ -83,10 +84,10 @@ test("runs a workspace app with dependencies in another Xcode project", async ({
   await page.screenshot({ path: info.outputPath("studio-workspace.png"), fullPage: true });
 });
 
-test("selects a Pages repository and keeps the local link until deployment", async ({ page, baseURL }) => {
+test("uses the selected Pages repository for Expo and keeps the local link until deployment", async ({ page, baseURL }) => {
   const id = "a".repeat(32);
-  const previewURL = new URL("/preview/index.html", baseURL).href;
-  const publicURL = `https://example.github.io/site/inlay-previews/${id}/index.html`;
+  const previewURL = new URL(`/site/inlay-previews/${id}/`, baseURL).href;
+  const publicURL = `https://example.github.io/site/inlay-previews/${id}/`;
   const publishPath = `/api/previews/${id}/publish`;
   const statusPath = `/api/previews/${id}/publication`;
   let pushes = 0;
@@ -96,6 +97,7 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   const repository = "https://github.com/example/site";
   const otherRepository = "example/other-site";
   await page.route("**/api/previews", (route) => {
+    expect(route.request().postDataJSON().kind).toBe("expo");
     expect(route.request().postDataJSON().pagesRepository).toBe(repository);
     return route.fulfill({
       status: 201,
@@ -128,6 +130,8 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   });
 
   await page.goto("/");
+  await page.getByLabel("Project type").selectOption("expo");
+  await page.getByLabel("Local Expo project folder or GitHub repository URL").fill("/tmp/example-expo");
   const pagesRepository = page.getByLabel("GitHub Pages repository (optional)", { exact: true });
   await pagesRepository.fill(repository);
   await page.getByRole("button", { name: "Build preview", exact: true }).click();
@@ -135,8 +139,7 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   const embed = page.getByLabel("Embed code", { exact: true });
   const publish = page.getByRole("button", { name: "Publish to GitHub Pages" });
   const publicLink = page.getByRole("link", { name: "Open public preview" });
-  const localPreview = `${previewURL}?width=390&height=560`;
-  await expect(link).toHaveValue(localPreview);
+  await expect(link).toHaveValue(previewURL);
 
   await pagesRepository.fill("");
   await publish.click();
@@ -145,7 +148,7 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   await pagesRepository.fill(otherRepository);
   await publish.click();
   await expect(page.getByRole("alert")).toContainText("Build a new preview to change its destination.");
-  await expect(link).toHaveValue(localPreview);
+  await expect(link).toHaveValue(previewURL);
   await expect(publicLink).toBeHidden();
 
   await pagesRepository.fill(repository);
@@ -154,13 +157,12 @@ test("selects a Pages repository and keeps the local link until deployment", asy
   await expect(publicLink).toBeHidden();
   const retry = page.getByRole("button", { name: "Check public link" });
   await expect(retry).toBeVisible();
-  await expect(link).toHaveValue(localPreview);
+  await expect(link).toHaveValue(previewURL);
 
   await retry.click();
   await expect(publicLink).toBeVisible();
-  const publicPreview = `${publicURL}?width=390&height=560`;
-  await expect(publicLink).toHaveAttribute("href", publicPreview);
-  await expect(link).toHaveValue(publicPreview);
+  await expect(publicLink).toHaveAttribute("href", publicURL);
+  await expect(link).toHaveValue(publicURL);
   expect(await embed.inputValue()).toContain(publicURL);
   expect(pushes).toBe(1);
   expect(checks).toBe(3);
@@ -211,13 +213,16 @@ test("creates a public Pages site on the displayed account and publishes the ope
   }));
 
   await page.goto("/");
+  const repository = page.getByLabel("GitHub Pages repository (optional)");
+  await repository.fill("example/unavailable-site");
   await page.getByRole("button", { name: "Build preview", exact: true }).click();
   const publish = page.getByRole("button", { name: "Publish to GitHub Pages" });
-  const repository = page.getByLabel("GitHub Pages repository (optional)");
   const previewFrame = page.locator("#preview");
   const previewLink = page.getByLabel("Preview link", { exact: true });
   const localLink = `${preview}?width=390&height=560`;
   await expect(previewLink).toHaveValue(localLink);
+  await expect(repository).toHaveValue("example/unavailable-site");
+  await repository.fill("");
   await publish.click();
   await expect(repository).toBeFocused();
   await page.getByText("Set up a new Pages site").click();
