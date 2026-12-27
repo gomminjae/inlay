@@ -30,7 +30,9 @@ from scripts.preview_studio import (
     github_repo_url,
     github_pages_site,
     https_base,
+    prepare_expo_pages,
     public_preview_ready,
+    publish_expo,
     publish_to_pages,
     stage_source,
     xcode_targets,
@@ -402,6 +404,66 @@ class PreviewSourceTests(unittest.TestCase):
                     with self.assertRaisesRegex(PreviewError, r"App\.wasm exceeds GitHub's 100 MiB file limit"):
                         publish_to_pages(site, export)
                     git.assert_not_called()
+
+    def test_expo_pages_have_portable_urls_for_only_prerendered_app_routes(self):
+        base = "/docs/previews/sample"
+        html = f"<script defer src='{base}/_expo/static/js/web/entry.js'></script>"
+        with TemporaryDirectory() as directory:
+            export = Path(directory) / "export"
+            export.mkdir()
+            for filename, document in {
+                "index.html": html,
+                "explore.html": html,
+                "story/서울 산책.html": html,
+                "settings/index.html": html,
+                "help.html": "<p>Site help</p>",
+                "_sitemap.html": html,
+                "+not-found.html": html,
+                "story/[slug].html": html,
+                "conflict.html": html,
+                "conflict/index.html": "<p>Custom folder</p>",
+                "blocked.html": html,
+            }.items():
+                file = export / filename
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(document, encoding="utf-8")
+            external = Path(directory) / "external"
+            external.mkdir()
+            (export / "blocked").symlink_to(external, target_is_directory=True)
+
+            pages = prepare_expo_pages(export, base)
+
+            self.assertEqual(pages, [
+                {"path": "explore/", "label": "/explore"},
+                {"path": "settings/", "label": "/settings"},
+                {"path": "story/%EC%84%9C%EC%9A%B8%20%EC%82%B0%EC%B1%85/", "label": "/story/서울 산책"},
+            ])
+            self.assertEqual((export / "explore/index.html").read_text(encoding="utf-8"), html)
+            self.assertEqual((export / "story/서울 산책/index.html").read_text(encoding="utf-8"), html)
+            self.assertEqual((export / "conflict/index.html").read_text(encoding="utf-8"), "<p>Custom folder</p>")
+            self.assertEqual((export / "explore.html").read_text(encoding="utf-8"), html)
+            self.assertFalse((external / "index.html").exists())
+
+    def test_expo_page_preparation_does_not_write_through_an_export_symlink(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            external = root / "external"
+            external.mkdir()
+            (external / "index.html").write_text("<title>Existing directory</title>")
+            (external / "explore.html").write_text(
+                '<script src="/preview/_expo/static/js/web/entry.js"></script>'
+            )
+
+            def fake_export(project, arguments, timeout):
+                Path(arguments[-1]).symlink_to(external, target_is_directory=True)
+
+            with patch("scripts.preview_studio.configure_expo"):
+                with patch("scripts.preview_studio.run_expo", side_effect=fake_export):
+                    with self.assertRaisesRegex(PreviewError, "static web export"):
+                        publish_expo(root / "app", root / "preview", "/preview")
+
+            self.assertFalse((external / "explore").exists())
+            self.assertFalse((root / "preview").exists())
 
     def test_expo_project_reports_missing_dependencies(self):
         with TemporaryDirectory() as directory:

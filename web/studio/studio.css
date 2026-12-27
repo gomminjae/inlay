@@ -68,7 +68,8 @@ label { font-weight: 600; }
 #create-pages-site { margin-top: 10px; }
 #pages-setup-error { color: #ffb4a8; white-space: pre-wrap; }
 #xcode-target-field { margin: 14px 0 16px; }
-#xcode-target { display: block; margin-top: 8px; width: 100%; }
+#expo-page-field { margin-bottom: 16px; }
+#xcode-target, #expo-page { display: block; margin-top: 8px; width: 100%; }
 
 textarea, pre, input[type="text"], select {
   width: 100%;
@@ -156,7 +157,7 @@ iframe {
     gap: 16px;
     padding: 0 16px 24px;
   }
-  #xcode-project, #xcode-target, #pages-repository, #new-pages-name { font-size: 1rem; }
+  #xcode-project, #xcode-target, #pages-repository, #new-pages-name, #expo-page { font-size: 1rem; }
   .preview { min-height: 300px; }
   .preview:has(iframe:not([hidden])) { min-height: 0; }
 }

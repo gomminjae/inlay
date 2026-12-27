@@ -54,6 +54,8 @@ GitHub imports check out the repository's default branch and expect the Expo app
 
 Inlay uses the project's installed Expo CLI to run a Metro web export in a temporary copy. The preview needs a standalone project with browser-compatible modules and routes that can run on a static host. For projects configured with `web.output: "server"`, Inlay exports the preview in `static` mode. API routes and request-time rendering require a separate server. [Expo web export](https://docs.expo.dev/guides/publishing-websites/)
 
+For Expo Router projects with a static export, choose **Preview page** after building to open a generated page directly. **Copy link** and **Copy embed code** use that page when you share it. For parameterized routes, use `generateStaticParams` to export the pages you want to share. [Expo Router static rendering](https://docs.expo.dev/router/web/static-rendering/)
+
 For a custom static host, set `--base-url` before building. Upload the output directory to that address and keep the generated folder names so the app can find its bundled assets. When using Expo Router, configure your static host for the app's [web output mode](https://docs.expo.dev/guides/publishing-websites/).
 
 ### Publish previews to GitHub Pages

@@ -38,6 +38,8 @@ const error = document.getElementById("error");
 const share = document.getElementById("share");
 const embed = document.getElementById("embed");
 const previewLink = document.getElementById("preview-link");
+const expoPageField = document.getElementById("expo-page-field");
+const expoPage = document.getElementById("expo-page");
 const publish = document.getElementById("publish");
 const checkPublicLink = document.getElementById("check-public-link");
 const published = document.getElementById("published");
@@ -48,6 +50,7 @@ const hosting = document.getElementById("hosting");
 const folder = document.getElementById("folder");
 const copyStatus = document.getElementById("copy-status");
 let working = false;
+let currentPreview;
 let publication;
 let pagesOwner;
 let checkingAccount = false;
@@ -168,6 +171,21 @@ function setEmbed(url, isExpo) {
   copyStatus.textContent = "";
 }
 
+function updatePreviewLinks(preview) {
+  const url = new URL(expoPage.value, preview.shareURL);
+  setEmbed(url, preview.isExpo);
+  if (!published.hidden) published.href = previewLink.value;
+}
+
+function showPreviewPage(preview) {
+  const url = new URL(expoPage.value, preview.localURL);
+  frame.src = previewURL(url, preview.isExpo);
+  open.href = frame.src;
+  updatePreviewLinks(preview);
+}
+
+expoPage.addEventListener("change", () => showPreviewPage(currentPreview));
+
 async function postJSON(url, body = {}) {
   const response = await fetch(url, {
     method: "POST",
@@ -248,9 +266,9 @@ async function checkPublication(current) {
       const result = await postJSON(current.statusURL);
       if (current !== publication) return;
       if (result.ready) {
-        setEmbed(result.embed_url, current.isExpo);
-        published.href = previewLink.value;
+        current.preview.shareURL = result.embed_url;
         published.hidden = false;
+        updatePreviewLinks(current.preview);
         hosting.textContent = "The public preview is ready to share.";
         return;
       }
@@ -268,14 +286,14 @@ async function checkPublication(current) {
 
 checkPublicLink.addEventListener("click", () => checkPublication(publication));
 
-async function publishPreview(url, isExpo) {
+async function publishPreview(url, preview) {
   if (working) return;
   setWorking(true);
   error.hidden = true;
   hosting.textContent = "Pushing this preview to GitHub Pages…";
   try {
     const result = await postJSON(url);
-    publication = { statusURL: result.status_url, isExpo };
+    publication = { statusURL: result.status_url, preview };
     publish.hidden = true;
   } catch (failure) {
     hosting.textContent = "Publishing failed. Your local preview is still available.";
@@ -289,17 +307,19 @@ async function publishPreview(url, isExpo) {
 }
 
 function showPreview(result, isExpo) {
-  frame.src = previewURL(result.preview_url, isExpo);
-  frame.hidden = false;
-  empty.hidden = true;
-  open.href = frame.src;
-
-  setEmbed(result.embed_url, isExpo);
+  const preview = { localURL: result.preview_url, shareURL: result.embed_url, isExpo };
+  currentPreview = preview;
+  const pages = isExpo ? result.expo_pages ?? [] : [];
+  expoPage.replaceChildren(new Option("/", ""), ...pages.map(({ label, path }) => new Option(label, path)));
+  expoPageField.hidden = pages.length === 0;
   publication = undefined;
   checkPublicLink.hidden = true;
   published.hidden = true;
+  showPreviewPage(preview);
+  frame.hidden = false;
+  empty.hidden = true;
   publish.hidden = !result.publish_url;
-  publish.onclick = result.publish_url ? () => publishPreview(result.publish_url, isExpo) : null;
+  publish.onclick = result.publish_url ? () => publishPreview(result.publish_url, preview) : null;
   if (result.pages_repository) {
     hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public link.`;
   } else {

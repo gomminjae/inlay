@@ -4,6 +4,7 @@ import argparse
 import base64
 from dataclasses import dataclass
 from functools import partial
+from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -290,6 +291,59 @@ def configure_expo(project, base_path):
     (project / "app.config.json").write_text(json.dumps({"expo": config}), encoding="utf-8")
 
 
+class ExpoPageHTML(HTMLParser):
+    def __init__(self, base_path):
+        super().__init__()
+        self.bundle_prefix = f"{base_path}/_expo/static/js/"
+        self.loads_bundle = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script" and any(
+            name == "src" and url and url.startswith(self.bundle_prefix) for name, url in attrs
+        ):
+            self.loads_bundle = True
+
+
+def prepare_expo_pages(export, base_path):
+    pages = {}
+    for directory, subdirectories, filenames in os.walk(export):
+        folder = Path(directory)
+        subdirectories[:] = [
+            name for name in subdirectories
+            if not name.startswith(".") and not (folder / name).is_symlink()
+            and (folder != export or name not in {"_expo", "assets", "server"})
+        ]
+        for filename in filenames:
+            source = folder / filename
+            if (
+                source.suffix != ".html" or source.is_symlink() or not source.is_file()
+                or filename.startswith(".") or filename in {"+not-found.html", "_sitemap.html", "404.html"}
+            ):
+                continue
+            page = folder if filename == "index.html" else source.with_suffix("")
+            if page == export or page.is_symlink():
+                continue
+            relative = page.relative_to(export)
+            if any(part.startswith("[") and part.endswith("]") for part in relative.parts):
+                continue
+            # A directory page survives hosts that do not rewrite /page to page.html.
+            index = page / "index.html"
+            if page.exists() and (not page.is_dir() or index.is_symlink()):
+                continue
+            parser = ExpoPageHTML(base_path)
+            parser.feed(source.read_text(encoding="utf-8", errors="replace"))
+            if not parser.loads_bundle:
+                continue
+            if source != index:
+                if index.exists():
+                    continue
+                page.mkdir(exist_ok=True)
+                shutil.copyfile(source, index)
+            route = "/".join(quote(part, safe="") for part in relative.parts) + "/"
+            pages[route] = "/" + relative.as_posix()
+    return [{"path": route, "label": pages[route]} for route in sorted(pages)]
+
+
 def publish_expo(staged_project, destination, base_path):
     try:
         with tempfile.TemporaryDirectory(prefix=".inlay-expo-", dir=destination.parent) as staging:
@@ -301,9 +355,14 @@ def publish_expo(staged_project, destination, base_path):
                 timeout=300,
             )
             server_manifest = staged_export / "server" / "_expo" / "routes.json"
-            if not (staged_export / "index.html").is_file() or server_manifest.is_file():
+            if (
+                staged_export.is_symlink() or not (staged_export / "index.html").is_file()
+                or server_manifest.is_file()
+            ):
                 raise PreviewError("Expo must produce a static web export with an index.html at its root.")
+            pages = prepare_expo_pages(staged_export, base_path)
             staged_export.rename(destination)
+            return pages
     except OSError as error:
         raise PreviewError(f"Could not stage the Expo preview. {error}") from error
 
@@ -321,7 +380,7 @@ def export_expo(project, destination, base_path):
                 }
 
             shutil.copytree(project, staged_project, symlinks=True, ignore=ignore)
-            publish_expo(staged_project, destination, base_path)
+            return publish_expo(staged_project, destination, base_path)
     except OSError as error:
         raise PreviewError(f"Could not copy the Expo project. {error}") from error
 
@@ -355,7 +414,7 @@ def export_github_expo(link, destination, base_path):
             ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
             project, 300, "Expo dependency installation", {"CI": "1"},
         )
-        publish_expo(expo_project(str(project)), destination, base_path)
+        return publish_expo(expo_project(str(project)), destination, base_path)
 
 
 @dataclass(frozen=True)
@@ -597,7 +656,10 @@ class PreviewFiles(SimpleHTTPRequestHandler):
         if not parts or not re.fullmatch(r"[a-f0-9]{32}", parts[0]):
             self.send_error(404)
             return None
-        if len(parts) > 1 and not file.suffix and "text/html" in self.headers.get("Accept", ""):
+        if (
+            len(parts) > 1 and not file.suffix and not (file / "index.html").is_file()
+            and "text/html" in self.headers.get("Accept", "")
+        ):
             build = directory / parts[0]
             if (build / "_expo" / "static").is_dir():
                 page = file.with_suffix(".html")
@@ -738,6 +800,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     raise PreviewError(str(error), phase="publishing") from error
             preview_id = uuid.uuid4().hex
             destination = self.output / preview_id
+            expo_pages = []
             if kind == "expo":
                 path = f"{preview_id}/"
                 mount_path = site.mount_path if site else self.mount_path
@@ -745,9 +808,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 preview_url = self.preview_origin + base_path[1:] + "/"
                 value = value.strip()
                 if value.startswith(("http://", "https://")):
-                    export_github_expo(value, destination, base_path)
+                    expo_pages = export_github_expo(value, destination, base_path)
                 else:
-                    export_expo(expo_project(value), destination, base_path)
+                    expo_pages = export_expo(expo_project(value), destination, base_path)
             else:
                 path = f"{preview_id}/index.html"
                 preview_url = self.preview_origin + path
@@ -787,6 +850,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             embed_url=self.public_base + path if self.public_base else preview_url,
             local_only=not self.public_base,
             folder=str(destination),
+            expo_pages=expo_pages,
             **pages,
         )
 

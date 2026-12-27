@@ -200,3 +200,71 @@ test("creates a public Pages site on the displayed account before building", asy
   await expect(page.getByRole("button", { name: "Publish to GitHub Pages" })).toBeVisible();
   expect(builds).toBe(1);
 });
+
+test("shares the selected Expo page before and after a Pages deployment", async ({ page, baseURL }) => {
+  const id = "b".repeat(32);
+  const local = new URL(`/${id}/`, baseURL).href;
+  const publicURL = `https://example.github.io/site/inlay-previews/${id}/`;
+  const publishPath = `/api/previews/${id}/publish`;
+  const statusPath = `/api/previews/${id}/publication`;
+  let ready = false;
+
+  await page.route("**/api/previews", (route) => route.fulfill({
+    status: 201,
+    json: {
+      preview_url: local,
+      embed_url: local,
+      local_only: true,
+      folder: "/tmp/preview",
+      pages_repository: "example/site",
+      pages_branch: "main",
+      publish_url: publishPath,
+      expo_pages: [
+        { path: "explore/", label: "/explore" },
+        { path: "story/%ED%95%9C%EA%B8%80/", label: "/story/한글" },
+      ],
+    },
+  }));
+  await page.route(`**${publishPath}`, (route) => route.fulfill({
+    json: { embed_url: publicURL, status_url: statusPath },
+  }));
+  await page.route(`**${statusPath}`, (route) => route.fulfill({
+    json: { ready, embed_url: publicURL },
+  }));
+  await page.route(`${local}**`, (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<!doctype html><title>Test page</title>",
+  }));
+
+  await page.goto("/");
+  await page.getByLabel("Project type").selectOption("expo");
+  await page.getByLabel("Local Expo project folder").fill("/tmp/demo");
+  await page.getByLabel("GitHub Pages repository (optional)").fill("example/site");
+  await page.getByRole("button", { name: "Build preview", exact: true }).click();
+
+  const selector = page.getByLabel("Preview page");
+  const link = page.getByLabel("Preview link", { exact: true });
+  const frame = page.locator("#preview");
+  const direct = page.getByRole("link", { name: "Open preview", exact: true });
+  await expect(link).toHaveValue(local);
+  await selector.selectOption({ label: "/explore" });
+  await expect(frame).toHaveAttribute("src", local + "explore/");
+  await expect(direct).toHaveAttribute("href", local + "explore/");
+  await expect(link).toHaveValue(local + "explore/");
+
+  const waiting = page.waitForResponse(`**${statusPath}`);
+  await page.getByRole("button", { name: "Publish to GitHub Pages" }).click();
+  await waiting;
+  const encoded = "story/%ED%95%9C%EA%B8%80/";
+  await selector.selectOption({ label: "/story/한글" });
+  await expect(link).toHaveValue(local + encoded);
+  ready = true;
+  await expect(link).toHaveValue(publicURL + encoded, { timeout: 10000 });
+  await expect(page.getByRole("link", { name: "Open public preview" })).toHaveAttribute("href", publicURL + encoded);
+  expect(await page.getByLabel("Embed code", { exact: true }).inputValue()).toContain(publicURL + encoded);
+  await expect(frame).toHaveAttribute("src", local + encoded);
+
+  await selector.selectOption({ label: "/" });
+  await expect(link).toHaveValue(publicURL);
+  await expect(frame).toHaveAttribute("src", local);
+});
