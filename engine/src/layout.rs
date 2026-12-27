@@ -97,6 +97,11 @@ enum Element {
         y: f64,
         child: Box<Element>,
     },
+    Position {
+        x: f64,
+        y: f64,
+        child: Box<Element>,
+    },
     Transition {
         id: String,
         spec: TransitionSpec,
@@ -767,6 +772,18 @@ impl Element {
                 Layout {
                     width: child.width,
                     height: child.height,
+                    content: Content::Group(vec![(x, y, child)]),
+                }
+            }
+            Self::Position { x, y, child } => {
+                let child = child.measure(proposal)?;
+                let width = proposal.width.unwrap_or(child.width);
+                let height = proposal.height.unwrap_or(child.height);
+                let x = x - child.width / 2.0;
+                let y = y - child.height / 2.0;
+                Layout {
+                    width,
+                    height,
                     content: Content::Group(vec![(x, y, child)]),
                 }
             }
@@ -1762,6 +1779,7 @@ impl Element {
             }),
             Self::Color { .. }
             | Self::Shape { .. }
+            | Self::Position { .. }
             | Self::Image {
                 resizable: true, ..
             } => Limits {

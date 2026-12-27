@@ -51,8 +51,8 @@ export function installGestures(device, canvas, width, height, findRegions, disp
   }
 
   function send(candidate, phase, start, current, metrics = {}) {
-    const { id, left, top, width, height } = candidate;
-    const group = candidate.spec.drag?.dropGroup ?? candidate.spec.longPress?.dropGroup;
+    const { id, left, top, width, height, spec } = candidate;
+    const group = spec?.drag?.dropGroup ?? spec?.longPress?.dropGroup;
     const target = group === undefined || phase === "cancelled" ? undefined
       : findRegions(current.x, current.y).find(({ spec }) => spec.dropTarget?.group === group);
     const dropTarget = target && { id: target.id, x: current.x - target.left, y: current.y - target.top,

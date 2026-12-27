@@ -19,6 +19,8 @@ mod cli {
     #[cfg(target_os = "macos")]
     mod asset_catalog;
     mod distribution;
+    mod studio_build_cache;
+    mod swift_runtime;
     #[cfg(target_os = "macos")]
     mod xcode;
 
@@ -118,6 +120,8 @@ finally:
         dependencies: Vec<String>,
         language_mode: SwiftLanguageMode,
         #[cfg(target_os = "macos")]
+        wasi_source_override: Option<(PathBuf, String)>,
+        #[cfg(target_os = "macos")]
         macro_plugins: Vec<xcode::MacroPlugin>,
     }
 
@@ -209,6 +213,8 @@ finally:
                 paths,
                 dependencies: Vec::new(),
                 language_mode: SwiftLanguageMode::default(),
+                #[cfg(target_os = "macos")]
+                wasi_source_override: None,
                 #[cfg(target_os = "macos")]
                 macro_plugins: Vec::new(),
             }
@@ -521,7 +527,7 @@ finally:
             }
             phase = "swift-build";
             let workspace = distribution::workspace()?;
-            let app = build_guest(&workspace, &scratch.0, &sources, static_kingfisher)?;
+            let app = build_guest(&workspace, &scratch.0, &sources, static_kingfisher, None)?;
             phase = "first-screen";
             let mut images = stage_assets(&sources, &scratch.0)?;
             let symbols = Path::new("SystemSymbols");
@@ -1124,14 +1130,19 @@ finally:
         scratch: &Path,
         sources: &Sources,
         add_kingfisher_to_app: bool,
+        save_runtime: Option<&Path>,
     ) -> Result<PathBuf> {
+        let swift_runtime = if save_runtime.is_some() {
+            None
+        } else {
+            swift_runtime::SwiftRuntime::open(workspace, sources)?
+        };
         let swift_scratch = Scratch::in_directory(scratch)?;
         let package = &swift_scratch.0;
         #[cfg(target_os = "macos")]
         let host_executables =
             xcode::build_host_tools(&sources.root, package, &sources.host_tools)?;
-        let layout = package.join("libpilotclaw_engine.a");
-        build_guest_layout(workspace, &layout)?;
+        build_guest_layout(workspace, &package.join("libpilotclaw_engine.a"))?;
         let mut modules = sources
             .libraries
             .iter()
@@ -1150,6 +1161,7 @@ finally:
         if add_kingfisher_to_app {
             browser_modules.insert(BrowserModule::Kingfisher);
         }
+        let use_kingfisher = browser_modules.contains(&BrowserModule::Kingfisher);
         for browser_module in browser_modules {
             // The facade preserves both imports and module-qualified lookups.
             let name = browser_module.name();
@@ -1158,20 +1170,17 @@ finally:
             fs::create_dir_all(&facade)?;
             fs::write(facade.join("Exports.swift"), source)?;
             let dependencies = product
+                .filter(|_| swift_runtime.is_none())
                 .map(|product| format!(r#".product(name: "{product}", package: "ios")"#))
                 .unwrap_or_default();
             declarations.push(format!(
                 r#".target(name: "{name}", dependencies: [{dependencies}], path: "Modules/{name}")"#
             ));
         }
-        let mut staged_sources = Vec::new();
-        for (module, relative, executable) in &modules {
-            staged_sources.extend(stage_swift_sources(
-                &sources.root,
-                &package.join(relative),
-                &module.paths,
-            )?);
-            let mut dependencies = vec![
+        let mut sdk_products = if swift_runtime.is_some() {
+            Vec::new()
+        } else {
+            vec![
                 r#".product(name: "SwiftUI", package: "ios")"#.to_owned(),
                 r#".product(name: "UIKit", package: "ios")"#.to_owned(),
                 r#".product(name: "WebKit", package: "ios")"#.to_owned(),
@@ -1187,10 +1196,28 @@ finally:
                 r#".product(name: "OSLog", package: "ios")"#.to_owned(),
                 r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
                 r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
-            ];
-            if use_network_shim {
-                dependencies.push(r#".product(name: "Network", package: "network")"#.to_owned());
+            ]
+        };
+        if swift_runtime.is_none() && use_network_shim {
+            sdk_products.push(r#".product(name: "Network", package: "network")"#.to_owned());
+        }
+        let mut staged_sources = Vec::new();
+        for (module, relative, executable) in &modules {
+            let staged =
+                stage_swift_sources(&sources.root, &package.join(relative), &module.paths)?;
+            #[cfg(target_os = "macos")]
+            if let Some((source, contents)) = &module.wasi_source_override {
+                let path = sources.root.join(source);
+                let (destination, _) = staged
+                    .iter()
+                    .find(|(_, original)| *original == path)
+                    .ok_or("The browser source override does not match a staged input.")?;
+                // The source checkout can mark copied Swift files read-only.
+                fs::remove_file(destination)?;
+                fs::write(destination, contents)?;
             }
+            staged_sources.extend(staged);
+            let mut dependencies = sdk_products.clone();
             if add_kingfisher_to_app
                 && *executable
                 && !module.dependencies.iter().any(|name| name == "Kingfisher")
@@ -1231,9 +1258,12 @@ finally:
             ));
         }
         let ios = workspace.join("ios");
-        let mut packages = vec![ios.clone()];
+        let mut packages = Vec::new();
+        if swift_runtime.is_none() {
+            packages.push(ios.clone());
+        }
         // SwiftPM reserves target names even for products the app does not use.
-        if use_network_shim {
+        if swift_runtime.is_none() && use_network_shim {
             packages.push(ios.join("Network"));
         }
         let packages = packages
@@ -1268,12 +1298,32 @@ let package = Package(
             ),
         )?;
 
-        let swift_open_ui = swift_open_ui(workspace)?;
+        let cache = if save_runtime.is_some() {
+            None
+        } else {
+            studio_build_cache::StudioBuildCache::open()?
+        };
+        let package = if let Some(cache) = &cache {
+            cache.update(package)?;
+            for (staged, _) in &mut staged_sources {
+                *staged = cache.package.join(staged.strip_prefix(package)?);
+            }
+            &cache.package
+        } else {
+            package
+        };
+        let swift_open_ui = if swift_runtime.is_none() {
+            Some(swift_open_ui(workspace)?)
+        } else {
+            None
+        };
         let swift_build = || {
             let mut command = swift_command("swift");
+            if let Some(swift_open_ui) = &swift_open_ui {
+                command.env("PILOTCLAW_SWIFTOPENUI_PATH", swift_open_ui);
+            }
             command
                 .env("TMPDIR", package)
-                .env("PILOTCLAW_SWIFTOPENUI_PATH", &swift_open_ui)
                 .args(["build", "--package-path"])
                 .arg(package)
                 .arg("--scratch-path")
@@ -1285,9 +1335,15 @@ let package = Package(
                     "release",
                     "--no-color-diagnostics",
                 ]);
+            if save_runtime.is_some() {
+                command.args(["--build-system", "swiftbuild"]);
+            }
             command
         };
         let mut command = swift_build();
+        if let Some(runtime) = &swift_runtime {
+            runtime.add_flags(&mut command, workspace, use_kingfisher);
+        }
         #[cfg(target_os = "macos")]
         if let Some(plugin_path) = apple_host_macros::external_plugin_path(package)? {
             command
@@ -1349,9 +1405,11 @@ let package = Package(
                 "--export=pilotclaw_app_gesture",
                 "-Xlinker",
                 "--strip-all",
+                "-Xlinker",
+                "--compress-relocations",
             ])
             .arg("-Xlinker")
-            .arg(layout)
+            .arg(package.join("libpilotclaw_engine.a"))
             .output()?;
         if !output.status.success() {
             let lines = diagnostic_lines(&output, &staged_sources);
@@ -1361,8 +1419,17 @@ let package = Package(
             swift_build().arg("--show-bin-path").output()?,
             "Locating the Wasm build",
         )?;
+        let directory = Path::new(directory.trim());
+        if let Some(destination) = save_runtime {
+            swift_runtime::save(package, directory, destination, &sources.app.name)?;
+        }
         let app = scratch.join("App.wasm");
-        fs::rename(Path::new(directory.trim()).join("PilotClawApp.wasm"), &app)?;
+        let binary = directory.join("PilotClawApp.wasm");
+        if cache.is_some() {
+            fs::copy(binary, &app)?;
+        } else {
+            fs::rename(binary, &app)?;
+        }
         Ok(app)
     }
 

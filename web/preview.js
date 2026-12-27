@@ -17,6 +17,19 @@ export function startPreview(loadApp, { embedded = false } = {}) {
   start(loadApp, embedded).catch(showError);
 }
 
+async function loadRenderer(safeArea) {
+  const { default: init, BrowserEngine } = await import("./pkg/pilotclaw_engine.js");
+  await init();
+  let engine;
+  try {
+    engine = await BrowserEngine.create(canvas, window.devicePixelRatio);
+  } catch (cause) {
+    throw new Error("This preview needs a usable WebGPU device. Check that WebGPU is enabled in your browser.", { cause });
+  }
+  if (safeArea) engine.setSafeArea(safeArea);
+  return engine;
+}
+
 async function start(loadApp, embedded) {
   if (!navigator.gpu) {
     throw new Error("This preview needs a browser with WebGPU enabled.");
@@ -38,14 +51,7 @@ async function start(loadApp, embedded) {
   canvas.style.aspectRatio = `${width} / ${height}`;
   document.documentElement.style.setProperty("--preview-width", `${width}px`);
 
-  const { default: init, BrowserEngine } = await import("./pkg/pilotclaw_engine.js");
-  await init();
-  let engine;
-  try {
-    engine = await BrowserEngine.create(canvas, window.devicePixelRatio);
-  } catch (cause) {
-    throw new Error("This preview needs a usable WebGPU device. Check that WebGPU is enabled in your browser.", { cause });
-  }
+  let safeArea;
   if (containerSafeArea !== null) {
     const values = containerSafeArea.split(",");
     if (values.length !== 4 || values.some((value) =>
@@ -56,12 +62,13 @@ async function start(loadApp, embedded) {
     if (leading + trailing > width || top + bottom > height) {
       throw new Error("Preview safeArea exceeds the viewport.");
     }
-    engine.setSafeArea(JSON.stringify({
+    safeArea = JSON.stringify({
       container: { top, leading, bottom, trailing },
       keyboard: { top: 0, leading: 0, bottom: 0, trailing: 0 },
-    }));
+    });
   }
-  const app = await loadApp(width, height, engine);
+  const renderer = loadRenderer(safeArea);
+  const [engine, app] = await Promise.all([renderer, loadApp(width, height, renderer)]);
   const activeControls = new Map();
   const inputFocus = new WeakMap();
   const viewports = new Map();

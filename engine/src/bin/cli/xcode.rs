@@ -2,6 +2,7 @@ mod app_info;
 mod c_library;
 mod host_tools;
 mod macros;
+mod popup_view;
 mod synchronized;
 mod workspace;
 
@@ -110,6 +111,7 @@ struct BuildInputs<'a> {
     sources: Vec<&'a str>,
     headers: Vec<&'a str>,
     is_c_library: bool,
+    wasi_source_override: Option<(PathBuf, String)>,
     catalogs: Vec<&'a str>,
     privacy_manifests: Vec<&'a str>,
     bundle_files: Vec<&'a str>,
@@ -390,6 +392,7 @@ fn read_sources(
             paths,
             dependencies,
             language_mode,
+            wasi_source_override: inputs.wasi_source_override,
             macro_plugins,
         };
         if id == app_id {

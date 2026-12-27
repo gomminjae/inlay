@@ -5,6 +5,7 @@ const linuxCI = Boolean(process.env.CI) && process.platform === "linux";
 const browserGroup = process.env.PILOTCLAW_BROWSER_GROUP;
 const browserGroupCount = Number(process.env.PILOTCLAW_BROWSER_GROUP_COUNT ?? 3);
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
+const studioPagesURL = "http://127.0.0.1:8787/";
 
 export default defineConfig({
   testDir: ".",
@@ -284,6 +285,17 @@ export default defineConfig({
     previewProject("uikit-refresh-control", 9004, { exported: true }),
     previewProject("uikit-search-controller", 9001),
     previewProject("uikit-search-controller", 9002, { exported: true }),
+    ...(browserGroup === undefined ? [{
+      name: "studio-pages",
+      testMatch: "**/studio-pages.spec.mjs",
+      use: { baseURL: studioPagesURL },
+      webServer: {
+        // These tests replace the build and publishing requests in the browser.
+        command: 'TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" python3 scripts/preview_studio.py false --no-open --output "$PILOTCLAW_SMOKE_TMPDIR/studio-pages"',
+        cwd: workspace,
+        url: studioPagesURL,
+      },
+    }] : []),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 

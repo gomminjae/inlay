@@ -24,7 +24,7 @@ inlay setup
 inlay studio
 ```
 
-The Homebrew package includes both WebAssembly engines and the browser adapter. It runs from any directory. Homebrew 7 requires the explicit formula trust step.
+The Homebrew package includes precompiled Swift compatibility modules, both WebAssembly engines, and the browser adapter. It runs from any directory. Homebrew 7 requires the explicit formula trust step.
 
 ### From source
 
@@ -54,19 +54,21 @@ GitHub imports check out the repository's default branch and expect the Expo app
 
 Inlay uses the project's installed Expo CLI to run a Metro web export in a temporary copy. The preview needs a standalone project with browser-compatible modules and routes that can run on a static host. For projects configured with `web.output: "server"`, Inlay exports the preview in `static` mode. API routes and request-time rendering require a separate server. [Expo web export](https://docs.expo.dev/guides/publishing-websites/)
 
-For a public iframe, set `--base-url` before building. Upload the output directory to that address and keep the generated folder names so the app can find its bundled assets. When using Expo Router, configure your static host for the app's [web output mode](https://docs.expo.dev/guides/publishing-websites/).
+For Expo Router projects with a static export, choose **Preview page** after building to open a generated page directly. **Copy link** and **Copy embed code** use that page when you share it. For parameterized routes, use `generateStaticParams` to export the pages you want to share. [Expo Router static rendering](https://docs.expo.dev/router/web/static-rendering/)
+
+For a custom static host, set `--base-url` before building. Upload the output directory to that address and keep the generated folder names so the app can find its bundled assets. When using Expo Router, configure your static host for the app's [web output mode](https://docs.expo.dev/guides/publishing-websites/).
 
 ### Publish previews to GitHub Pages
 
-In a static site repository you can push to, configure public GitHub Pages to **Deploy from a branch** and put an empty `.nojekyll` file in its publishing folder. Use the repo's root or its `docs/` folder. GitHub Pages uses this file to serve bundles such as Expo's `_expo` directory. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+Sign in with `gh auth login` and configure your Git commit identity. In `inlay studio`, open **Set up a new Pages site**, name your repository, and select **Create public Pages site**. Studio sets up GitHub Pages in a new public repository on your account and selects it for your next build.
 
-Sign in with `gh auth login`, configure your Git commit identity, and start Studio with that site's repository.
+To use an existing site, enter `owner/repo` or the repository’s GitHub URL under **GitHub Pages repository**. Use a repository you can push to, configure public GitHub Pages to **Deploy from a branch**, and put a `.nojekyll` file in its publishing folder. Use the repo’s root or its `docs/` folder. The marker allows Pages to serve bundles such as Expo’s `_expo` directory. You can also select an existing site when launching Studio with `--pages`. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 ```sh
 inlay studio --pages owner/preview-site
 ```
 
-Build a Swift or Expo preview and select **Publish to GitHub Pages**. Studio adds that export to `inlay-previews/` on the publishing branch and switches the embed code to its public URL. Copy the iframe code or use **Open public preview** once GitHub Pages finishes deploying.
+Select **Publish to GitHub Pages** after building your preview. In Studio, Swift and Xcode previews build without checking the Pages site. You can change their destination before publishing without rebuilding. For Expo, choose the site before building to export once. If you choose it after building, Studio exports the prepared project again with the public asset paths. Studio adds the export to `inlay-previews/` on the publishing branch. When the deployed preview is available, Studio updates **Copy link** and **Copy embed code** to use the public URL. If deployment takes longer, select **Check public link** to check again.
 
 GitHub accepts files up to 100 MiB and GitHub Pages limits published sites to 1 GB. For larger exports, use `--base-url` with another static host. [GitHub file limits](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) · [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
@@ -159,6 +161,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
 ```
 
 Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. Inlay honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
+
+[PopupView 4.1.19](https://github.com/exyte/PopupView/tree/4.1.19) source framework targets can show and dismiss basic popups in the preview. The browser uses the viewport size for popup placement.
 
 Inlay reports native iOS SDK frameworks and libraries from Link Binary With Libraries on stderr and omits those declarations from the Wasm link. The guest Swift compiler and linker still check the imports and symbols used by the staged source. `compat --json` keeps its report on stdout.
 
@@ -304,6 +308,8 @@ Use `.offset(x:y:)` or `.offset(CGSize)` to move drawn content and its controls 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-offsets 8039
 ```
+
+Use `.position(x:y:)` or `.position(CGPoint)` to set the center of a view and its controls in the parent's coordinate space. [Apple position documentation](https://developer.apple.com/documentation/swiftui/view/position%28x%3Ay%3A%29)
 
 Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to animate the geometry of existing views. The canvas, view clip bounds, and input regions advance together. An interrupted movement can animate from the current on-screen position to a new target. [Apple withAnimation documentation](https://developer.apple.com/documentation/swiftui/withanimation%28_%3A_%3A%29)
 
@@ -610,7 +616,9 @@ Git worktrees of the same repository share the Rust Wasm build cache under `pilo
 
 The preview CLI prepares the pinned SwiftOpenUI dependency and applies the patches in `ios/patches` in filename order. It caches the result under `ios/.build`. For a direct SwiftPM build, set `PILOTCLAW_SWIFTOPENUI_PATH` to the path printed by `python3 scripts/prepare_swift_open_ui.py`.
 
-Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `inlay run` keeps only the files served by the preview until the server stops. `inlay export` keeps the requested standalone output.
+Studio reuses Swift compiler intermediates when you rebuild the same Xcode target or edit Swift source. The cache lives in a temporary directory for the current Studio session and is cleared when you switch Xcode targets, switch between Xcode and pasted Swift source, or close Studio.
+
+Local Rust builds keep source line information for stack traces and disable incremental artifacts. Outside Studio, Swift compiler intermediates are removed after the app's Wasm is produced. `inlay run` keeps only the files served by the preview until the server stops. `inlay export` keeps the requested standalone output.
 
 ## Check app compatibility
 

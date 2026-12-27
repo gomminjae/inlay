@@ -23,13 +23,25 @@ const project = document.getElementById("project");
 const xcodeProject = document.getElementById("xcode-project");
 const xcodeTarget = document.getElementById("xcode-target");
 const xcodeTargetField = document.getElementById("xcode-target-field");
+const pagesFields = document.getElementById("pages-fields");
+const pagesRepository = document.getElementById("pages-repository");
+const pagesSetup = document.getElementById("pages-setup");
+const pagesAccount = document.getElementById("pages-account");
+const pagesAccountRetry = document.getElementById("pages-account-retry");
+const newPagesFields = document.getElementById("new-pages-fields");
+const newPagesName = document.getElementById("new-pages-name");
+const createPagesSite = document.getElementById("create-pages-site");
+const pagesSetupError = document.getElementById("pages-setup-error");
 const submit = document.getElementById("submit");
 const status = document.getElementById("status");
 const error = document.getElementById("error");
 const share = document.getElementById("share");
 const embed = document.getElementById("embed");
 const previewLink = document.getElementById("preview-link");
+const expoPageField = document.getElementById("expo-page-field");
+const expoPage = document.getElementById("expo-page");
 const publish = document.getElementById("publish");
+const checkPublicLink = document.getElementById("check-public-link");
 const published = document.getElementById("published");
 const open = document.getElementById("open");
 const frame = document.getElementById("preview");
@@ -38,6 +50,21 @@ const hosting = document.getElementById("hosting");
 const folder = document.getElementById("folder");
 const copyStatus = document.getElementById("copy-status");
 let working = false;
+let currentPreview;
+let publication;
+let pagesOwner;
+let checkingAccount = false;
+
+async function loadPublishingOptions() {
+  try {
+    const response = await fetch("/api/publishing");
+    if (response.ok) pagesFields.hidden = !(await response.json()).select_repository;
+  } catch {
+    // Local previews can still be built if publishing options are unavailable.
+  }
+}
+
+loadPublishingOptions();
 
 function loadExample() {
   source.value = example;
@@ -62,6 +89,10 @@ function updateProjectFields() {
   project.disabled = working || !isExpo;
   xcodeProject.disabled = working || !isXcode;
   xcodeTarget.disabled = working || !isXcode || !targetsLoaded;
+  pagesRepository.disabled = working;
+  newPagesName.disabled = working;
+  createPagesSite.disabled = working || !pagesOwner;
+  pagesAccountRetry.disabled = working;
   submit.textContent = isXcode && !targetsLoaded ? "Find app targets" : "Build preview";
   submit.disabled = working || (isXcode && targetsLoaded && !xcodeTarget.value);
   kind.disabled = working;
@@ -86,6 +117,7 @@ xcodeTarget.addEventListener("change", () => {
   clearStatus();
   updateProjectFields();
 });
+pagesRepository.addEventListener("input", clearStatus);
 updateProjectFields();
 
 function setWorking(value) {
@@ -139,48 +171,183 @@ function setEmbed(url, isExpo) {
   copyStatus.textContent = "";
 }
 
-async function publishPreview(url, isExpo) {
+function updatePreviewLinks(preview) {
+  const route = expoPage.value;
+  const publicURL = publication?.preview === preview ? publication.readyLinks.get(route) : undefined;
+  setEmbed(publicURL ?? new URL(route, preview.shareURL), preview.isExpo);
+  published.hidden = !publicURL;
+  if (publicURL) published.href = previewLink.value;
+}
+
+function showPreviewPage(preview) {
+  const url = new URL(expoPage.value, preview.localURL);
+  frame.src = previewURL(url, preview.isExpo);
+  open.href = frame.src;
+  updatePreviewLinks(preview);
+}
+
+expoPage.addEventListener("change", () => {
+  showPreviewPage(currentPreview);
+  if (publication?.preview === currentPreview) checkPublication(publication);
+});
+
+async function postJSON(url, body = {}) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+async function loadPagesAccount() {
+  if (checkingAccount) return;
+  checkingAccount = true;
+  pagesOwner = undefined;
+  pagesAccountRetry.hidden = true;
+  newPagesFields.hidden = true;
+  pagesSetupError.hidden = true;
+  pagesAccount.textContent = "Checking GitHub account…";
+  updateProjectFields();
+  try {
+    const { login } = await postJSON("/api/pages/account");
+    pagesOwner = login;
+    pagesAccount.textContent = `Create a public repository under @${login}.`;
+    newPagesFields.hidden = false;
+  } catch (failure) {
+    pagesAccount.textContent = "Sign in with gh auth login, then check your account again.";
+    pagesSetupError.textContent = failure.message;
+    pagesSetupError.hidden = false;
+    pagesAccountRetry.hidden = false;
+  } finally {
+    checkingAccount = false;
+    updateProjectFields();
+  }
+}
+
+pagesSetup.addEventListener("toggle", () => {
+  if (pagesSetup.open) loadPagesAccount();
+});
+pagesAccountRetry.addEventListener("click", loadPagesAccount);
+newPagesName.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    createPagesSite.click();
+  }
+});
+createPagesSite.addEventListener("click", async () => {
+  if (working || !pagesOwner) return;
+  clearStatus();
+  pagesSetupError.hidden = true;
+  status.textContent = "Creating GitHub Pages site…";
+  setWorking(true);
+  try {
+    const { repository } = await postJSON("/api/pages/sites", {
+      owner: pagesOwner,
+      name: newPagesName.value.trim(),
+    });
+    pagesRepository.value = repository;
+    pagesSetup.open = false;
+    status.textContent = "Pages site connected.";
+  } catch (failure) {
+    status.textContent = "";
+    pagesSetupError.textContent = failure.message;
+    pagesSetupError.hidden = false;
+    pagesAccountRetry.hidden = false;
+  } finally {
+    setWorking(false);
+    if (!pagesSetup.open) pagesRepository.focus();
+  }
+});
+
+async function checkPublication(current) {
+  const route = expoPage.value;
+  const check = Symbol();
+  current.check = check;
+  const isCurrent = () => publication === current && current.check === check;
+  checkPublicLink.hidden = true;
+  if (current.readyLinks.has(route)) {
+    hosting.textContent = "The public preview is ready to share.";
+    return;
+  }
+  hosting.textContent = "Waiting for the GitHub Pages link. Copy link still copies the local address.";
+  const deadline = performance.now() + 60_000;
+  while (isCurrent()) {
+    try {
+      const result = await postJSON(current.statusURL, { route });
+      if (!isCurrent()) return;
+      if (result.ready) {
+        current.readyLinks.set(route, result.embed_url);
+        updatePreviewLinks(current.preview);
+        hosting.textContent = "The public preview is ready to share.";
+        return;
+      }
+    } catch {
+      break;
+    }
+    if (performance.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+  }
+  if (isCurrent()) {
+    hosting.textContent = "The public link hasn’t been confirmed yet. Check again when GitHub Pages finishes deploying.";
+    checkPublicLink.hidden = false;
+  }
+}
+
+checkPublicLink.addEventListener("click", () => checkPublication(publication));
+
+async function publishPreview(result, preview) {
   if (working) return;
+  const repository = pagesFields.hidden ? undefined : pagesRepository.value.trim();
+  if (repository === "") {
+    hosting.textContent = "Choose or create a GitHub Pages site, then publish this preview.";
+    pagesRepository.focus();
+    return;
+  }
   setWorking(true);
   error.hidden = true;
-  hosting.textContent = "Pushing this preview to GitHub Pages…";
+  hosting.textContent = preview.isExpo && !result.pages_repository
+    ? "Exporting and publishing this Expo preview for GitHub Pages…"
+    : "Pushing this preview to GitHub Pages…";
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    setEmbed(result.embed_url, isExpo);
-    published.href = previewURL(result.embed_url, isExpo);
-    published.hidden = false;
+    const { status_url } = await postJSON(result.publish_url, { pagesRepository: repository });
+    publication = { statusURL: status_url, preview, readyLinks: new Map() };
     publish.hidden = true;
-    hosting.textContent = "GitHub Pages is deploying the preview. The public embed will load once deployment finishes.";
   } catch (failure) {
     hosting.textContent = "Publishing failed. Your local preview is still available.";
     error.textContent = failure.message;
     error.hidden = false;
+    return;
   } finally {
     setWorking(false);
   }
+  await checkPublication(publication);
 }
 
 function showPreview(result, isExpo) {
-  frame.src = previewURL(result.preview_url, isExpo);
+  const preview = { localURL: result.preview_url, shareURL: result.embed_url, isExpo };
+  currentPreview = preview;
+  const pages = isExpo ? result.expo_pages ?? [] : [];
+  expoPage.replaceChildren(new Option("/", ""), ...pages.map(({ label, path }) => new Option(label, path)));
+  expoPageField.hidden = pages.length === 0;
+  publication = undefined;
+  checkPublicLink.hidden = true;
+  published.hidden = true;
+  showPreviewPage(preview);
   frame.hidden = false;
   empty.hidden = true;
-  open.href = frame.src;
-
-  setEmbed(result.embed_url, isExpo);
-  published.hidden = true;
   publish.hidden = !result.publish_url;
-  publish.onclick = result.publish_url ? () => publishPreview(result.publish_url, isExpo) : null;
+  publish.onclick = result.publish_url ? () => publishPreview(result, preview) : null;
   if (result.pages_repository) {
-    hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public iframe.`;
+    hosting.textContent = `Publish this export to ${result.pages_repository} (${result.pages_branch}) to get a public link.`;
+  } else if (result.publish_url) {
+    pagesFields.hidden = false;
+    hosting.textContent = "This link stays local until GitHub Pages finishes deploying.";
   } else {
     hosting.textContent = result.local_only
-      ? "This code points to your local preview. Set an HTTPS base URL and host the export to share it."
+      ? "This link stays local. Enter a GitHub Pages repository before building, or host the export at an HTTPS base URL."
       : "Host the export at the configured HTTPS URL before using this code.";
   }
   folder.textContent = `Export folder: ${result.folder}`;
@@ -195,6 +362,9 @@ form.addEventListener("submit", async (event) => {
   const discovery = isXcode && xcodeTarget.options.length === 0;
   const value = isXcode ? xcodeProject.value : isExpo ? project.value : source.value;
   const payload = { kind: kind.value, source: value };
+  if (isExpo && !pagesFields.hidden && pagesRepository.value.trim()) {
+    payload.pagesRepository = pagesRepository.value.trim();
+  }
   if (isXcode && !discovery) {
     const selected = xcodeTarget.selectedOptions[0];
     if (!selected?.value) return;
@@ -215,6 +385,7 @@ form.addEventListener("submit", async (event) => {
     const result = await response.json();
     if (!response.ok) {
       const failures = {
+        "publishing": "Could not connect GitHub Pages",
         "source": "Source import failed",
         "swift-build": "WebAssembly build failed",
         "first-screen": "First screen failed to render",

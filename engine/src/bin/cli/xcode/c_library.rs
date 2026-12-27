@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 
 pub(in crate::cli) struct CLibrary {
-    name: String,
+    pub(in crate::cli) name: String,
     sources: Vec<PathBuf>,
     headers: BTreeSet<PathBuf>,
     public_headers: Vec<PathBuf>,

@@ -108,7 +108,7 @@ async function prepareImages(engine, { files, fonts = [] }) {
   };
 }
 
-export async function loadIOSApp(width, height, engine) {
+export async function loadIOSApp(width, height, renderer) {
   let guest;
   let listener;
   let needsRefresh = false;
@@ -200,14 +200,17 @@ export async function loadIOSApp(width, height, engine) {
   });
 
   const index = readImageIndex();
-  const [instance, loadImages, { names, fontNames, colors, bundles, templateImages, systemSymbolSizes }] = await Promise.all([
+  const images = Promise.all([renderer, index]).then(([engine, manifest]) => prepareImages(engine, manifest));
+  const [instance, engine, loadImages, manifest] = await Promise.all([
     loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", {
       pilotclaw_tasks: tasks.imports,
       pilotclaw_http: { acknowledge: httpRequests.acknowledge },
-    }, index),
-    index.then((manifest) => prepareImages(engine, manifest)),
+    }, index, { readyToInitialize: renderer }),
+    renderer,
+    images,
     index,
   ]);
+  const { names, fontNames, colors, bundles, templateImages, systemSymbolSizes } = manifest;
   guest = instance;
   let activeBitmaps = new Set();
   let currentPage;

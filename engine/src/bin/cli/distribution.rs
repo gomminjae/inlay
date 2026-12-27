@@ -153,6 +153,8 @@ pub(super) fn package(output: &Path) -> Result<()> {
     for directory in ["Sources", "Tests", "Examples", "Plugins", "LICENSES"] {
         copy_tree(&upstream.join(directory), &swift_open_ui.join(directory))?;
     }
+    println!("Packaging precompiled Swift compatibility modules.");
+    super::swift_runtime::package(&runtime, &scratch.0)?;
     fs::rename(&staging, &output)?;
     println!("Packaged Inlay in {}.", output.display());
     Ok(())

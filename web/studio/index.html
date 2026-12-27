@@ -43,6 +43,22 @@
         <input id="project" name="project" required disabled type="text" placeholder="~/projects/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="project-help">
         <p id="project-help" class="hint">Use a local app with dependencies installed, or a public GitHub repository with an npm lockfile. Build projects you trust, since Expo runs project code on this computer.</p>
       </div>
+      <div id="pages-fields" hidden>
+        <label for="pages-repository">GitHub Pages repository (optional)</label>
+        <input id="pages-repository" type="text" placeholder="owner/preview-site" spellcheck="false" autocapitalize="off" aria-describedby="pages-help">
+        <p id="pages-help" class="hint">Use an existing public Pages repository or create one below.</p>
+        <details id="pages-setup">
+          <summary>Set up a new Pages site</summary>
+          <p id="pages-account" class="hint" role="status"></p>
+          <button id="pages-account-retry" class="quiet" type="button" hidden>Check GitHub account</button>
+          <div id="new-pages-fields" hidden>
+            <label for="new-pages-name">New repository name</label>
+            <input id="new-pages-name" type="text" value="inlay-previews" maxlength="100" spellcheck="false" autocapitalize="off">
+            <button id="create-pages-site" type="button">Create public Pages site</button>
+          </div>
+          <p id="pages-setup-error" class="hint" role="alert" hidden></p>
+        </details>
+      </div>
       <div class="actions">
         <button id="submit" type="submit">Build preview</button>
         <span id="status" role="status"></span>
@@ -55,6 +71,10 @@
     </section>
     <section id="share" aria-labelledby="share-heading" hidden>
       <h2 id="share-heading">Share preview</h2>
+      <div id="expo-page-field" hidden>
+        <label for="expo-page">Preview page</label>
+        <select id="expo-page"></select>
+      </div>
       <div class="field-heading">
         <label for="preview-link">Preview link</label>
         <button class="quiet" id="copy-link" type="button">Copy link</button>
@@ -69,6 +89,7 @@
       <p id="folder" class="hint"></p>
       <div class="actions">
         <button id="publish" type="button" hidden>Publish to GitHub Pages</button>
+        <button id="check-public-link" type="button" hidden>Check public link</button>
         <a id="open" target="_blank" rel="noopener">Open preview</a>
         <a id="published" target="_blank" rel="noopener" hidden>Open public preview</a>
         <span id="copy-status" role="status"></span>

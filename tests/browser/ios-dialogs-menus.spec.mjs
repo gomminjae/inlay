@@ -135,7 +135,14 @@ test("context menus open with right-click, keyboard, and touch long press", asyn
   await expect(text(page, "Renamed")).toBeVisible();
   await expect(target).toBeFocused();
 
-  await page.keyboard.press("Shift+F10");
+  for (const key of ["Shift+F10", "Enter"]) {
+    await page.keyboard.press(key);
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(target).toBeFocused();
+  }
+
+  await target.evaluate((control) => control.click());
   await expect(menu).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(target).toBeFocused();

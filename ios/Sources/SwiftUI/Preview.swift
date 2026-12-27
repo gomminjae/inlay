@@ -471,6 +471,28 @@ extension OffsetView: PreviewOffset {
 }
 
 @MainActor
+private protocol PreviewPosition {
+    var positionedContent: any View { get }
+    var x: Double { get }
+    var y: Double { get }
+}
+
+extension PositionView: PreviewPosition {
+    fileprivate var positionedContent: any View { content }
+}
+
+@MainActor
+private protocol PreviewScaleEffect {
+    var unscaledContent: any View { get }
+    var scaleX: Double { get }
+    var scaleY: Double { get }
+}
+
+extension ScaleEffectView: PreviewScaleEffect {
+    fileprivate var unscaledContent: any View { content }
+}
+
+@MainActor
 private protocol PreviewLayer {
     var previewContent: any View { get }
     var previewDecoration: any View { get }
@@ -885,6 +907,11 @@ private struct Render {
         case let offset as any PreviewOffset:
             let child = try render(offset.contentToOffset, at: childPath, enabled: enabled, typography: typography)
             return .offset(x: offset.x, y: offset.y, child: child)
+        case let position as any PreviewPosition:
+            let child = try render(position.positionedContent, at: childPath, enabled: enabled, typography: typography)
+            return .position(x: position.x, y: position.y, child: child)
+        case let scale as any PreviewScaleEffect where scale.scaleX == 1 && scale.scaleY == 1:
+            return try render(scale.unscaledContent, at: childPath, enabled: enabled, typography: typography)
         case let modifier as any PreviewTransition:
             let content = modifier.transitionContent
             let transitionPath = (content as? any PreviewExplicitIdentity).map {

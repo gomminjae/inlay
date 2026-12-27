@@ -75,6 +75,7 @@ test("runs a workspace app with dependencies in another Xcode project", async ({
   await page.setViewportSize({ width: 1280, height: 880 });
   await openStudio(page);
   await findTargets(page, fixture("xcode-dependencies/DependencyPreview.xcworkspace"));
+  await page.getByLabel("GitHub Pages repository (optional)").fill("invalid Pages repository");
   await buildTarget(page, "WorkspacePreview");
   const preview = page.frameLocator("#preview");
   const advance = preview.getByRole("button", { name: "Advance to 1", exact: true });

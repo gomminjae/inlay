@@ -18,9 +18,8 @@ pub(super) fn external_plugin_path(scratch: &Path) -> io::Result<Option<String>>
     let libraries: Vec<_> = PLUGINS
         .iter()
         .map(|name| (name, host_plugins.join(name)))
-        .filter(|(_, path)| path.is_file())
         .collect();
-    if libraries.is_empty() {
+    if !libraries.iter().any(|(_, path)| path.is_file()) {
         return Ok(None);
     }
 
@@ -48,9 +47,19 @@ pub(super) fn external_plugin_path(scratch: &Path) -> io::Result<Option<String>>
     }
 
     // Keep other macro modules on the standalone toolchain's search paths.
-    fs::create_dir(&plugins)?;
+    fs::create_dir_all(&plugins)?;
     for (name, library) in libraries {
-        symlink(library, plugins.join(name))?;
+        let link = plugins.join(name);
+        let available = library.is_file();
+        match fs::read_link(&link) {
+            Ok(existing) if available && existing == library => continue,
+            Ok(_) => fs::remove_file(&link)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        if available {
+            symlink(library, link)?;
+        }
     }
     Ok(Some(format!("{directory}#{executable}")))
 }
