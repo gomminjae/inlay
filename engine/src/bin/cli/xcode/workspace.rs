@@ -14,8 +14,8 @@ pub(super) struct InputProject {
 
 #[derive(serde::Serialize)]
 pub(super) struct ApplicationTarget<'a> {
-    name: &'a str,
-    project: &'a Path,
+    pub(super) name: &'a str,
+    pub(super) project: &'a Path,
 }
 
 pub(super) struct ProjectPaths<'a> {

@@ -109,12 +109,12 @@ Source builds also provide the `pilotclaw` command for existing scripts.
 
 | Command | When to use it |
 | --- | --- |
-| `run <source> [port]` | Build and serve an interactive preview on `127.0.0.1`. |
+| `run [source] [port]` | Build and serve an interactive preview on `127.0.0.1`. Omit the source to preview the current folder and open the browser. |
 | `compat <source> --json` | Compile for Wasm, mount the first screen, and check its layout. See [Check app compatibility](#check-app-compatibility). |
 | `studio` | Build a Swift or Expo preview with copyable embed code. |
 | `export <source> <output-directory>` | Package a static preview for hosting and embedding in a blog. See [Embed a UIKit preview](#embed-a-uikit-preview). |
 
-Each `run` serves its own build from a temporary directory. It defaults to port `8000`. Pass a different port after the source path to run another preview. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.
+Each `run` serves its own build from a temporary directory. It defaults to port `8000`. Pass a different port after the source path to run another preview. Use `--open` to open the browser when you pass a source explicitly, for example `inlay run MyView.swift --open`. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.
 
 Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. Inlay stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
@@ -122,7 +122,9 @@ On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when
 
 ### Xcode projects
 
-On macOS, open an Xcode project or workspace in Studio or pass it with `--target <application-target-name>` to `run`, `compat`, or `export`. The `inlay targets <path>` command lists app targets and their owning projects as JSON. Use `--target-project <path-to-xcodeproj>` when workspace projects have app targets with the same name.
+On macOS, run `inlay run` in the folder containing your `.xcworkspace` or `.xcodeproj`. Inlay prefers a workspace and builds and opens the preview automatically when there is one app target. For a project with multiple app targets, run `inlay run --target <name>` in the same folder. For multiple workspaces or projects, pass the desired path with `--open`, for example `inlay run MyApp.xcworkspace --open`.
+
+You can also open an Xcode project or workspace in Studio or pass it with `--target <application-target-name>` to `compat` or `export`. The `inlay targets <path>` command lists app targets and their owning projects as JSON. Use `--target-project <path-to-xcodeproj>` when workspace projects have app targets with the same name.
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \

@@ -126,16 +126,21 @@ struct BuildInputs<'a> {
 
 pub(super) fn sources(
     project: &Path,
-    name: &str,
+    name: Option<&str>,
     target_project: Option<&Path>,
     options: XcodePreviewOptions,
 ) -> Result<Sources> {
-    read_sources(project, name, target_project, options).map_err(|error| {
-        format!(
+    read_sources(project, name, target_project, options).map_err(|error| match name {
+        Some(name) => format!(
             "Could not stage Xcode target {name:?} from {}. {error}",
             project.display()
         )
-        .into()
+        .into(),
+        None => format!(
+            "Could not stage an Xcode application from {}. {error}",
+            project.display()
+        )
+        .into(),
     })
 }
 
@@ -220,7 +225,7 @@ pub(super) fn application_targets(bundle: &Path) -> Result<Value> {
 
 fn read_sources(
     bundle: &Path,
-    name: &str,
+    name: Option<&str>,
     target_project: Option<&Path>,
     options: XcodePreviewOptions,
 ) -> Result<Sources> {
@@ -232,6 +237,23 @@ fn read_sources(
     let scope = scope.as_path();
     let mut importer = Importer::new(&projects, scope)?;
     importer.options = options;
+    let (name, target_project) = match name {
+        Some(name) => (name, target_project),
+        None => {
+            let applications = importer.application_targets()?;
+            match applications.as_slice() {
+                [app] => (app.name, Some(app.project)),
+                [] => return Err("No application targets found.".into()),
+                _ => {
+                    let choices = applications
+                        .iter()
+                        .map(|app| format!("  {:?} ({})", app.name, app.project.display()))
+                        .collect::<Vec<_>>();
+                    return Err(format!("Choose an application target with --target <name>. If names match, also pass --target-project <path>.\n{}", choices.join("\n")).into());
+                }
+            }
+        }
+    };
     let app_id = importer.application_target(name, target_project)?;
     let graph = importer.dependency_graph(app_id)?;
     let mut names = HashMap::new();
@@ -964,7 +986,7 @@ mod tests {
     use super::*;
 
     fn sources(project: &Path, target: &str) -> Result<Sources> {
-        super::sources(project, target, None, XcodePreviewOptions::default())
+        super::sources(project, Some(target), None, XcodePreviewOptions::default())
     }
 
     #[test]
@@ -1002,6 +1024,13 @@ mod tests {
         assert_eq!(targets[0]["name"], "Preview");
         assert_eq!(targets[1]["name"], "Preview");
         assert_ne!(targets[0]["project"], targets[1]["project"]);
+        let error = super::sources(&workspace, None, None, XcodePreviewOptions::default())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("--target-project"));
+        assert!(error.contains("First/App.xcodeproj"));
+        assert!(error.contains("Second/App.xcodeproj"));
         assert!(
             sources(&workspace, "Preview")
                 .err()
@@ -1012,7 +1041,7 @@ mod tests {
         let second = Path::new(targets[1]["project"].as_str().unwrap());
         let selected = super::sources(
             &workspace,
-            "Preview",
+            Some("Preview"),
             Some(second),
             XcodePreviewOptions::default(),
         )
@@ -1036,7 +1065,8 @@ mod tests {
             .join("../examples/xcode-synchronized/SynchronizedPreview.xcodeproj")
             .canonicalize()
             .unwrap();
-        let source = sources(&project, "SynchronizedPreview").unwrap();
+        let source = super::sources(&project, None, None, XcodePreviewOptions::default()).unwrap();
+        assert_eq!(source.target_name.as_deref(), Some("SynchronizedPreview"));
         assert_eq!(
             source.app.paths,
             [
@@ -1926,7 +1956,7 @@ mod tests {
             without_firebase_analytics: true,
             ..Default::default()
         };
-        let input = super::sources(&bundle, "App", None, analytics_disabled).unwrap();
+        let input = super::sources(&bundle, Some("App"), None, analytics_disabled).unwrap();
         assert_eq!(input.app.dependencies, ["FirebaseAnalytics"]);
         assert!(input.libraries.is_empty());
         assert!(
@@ -1965,7 +1995,7 @@ mod tests {
             );
         }
         fs::write(&pbxproj, project.to_string()).unwrap();
-        let error = super::sources(&bundle, "App", None, analytics_disabled)
+        let error = super::sources(&bundle, Some("App"), None, analytics_disabled)
             .err()
             .unwrap()
             .to_string();
@@ -1976,7 +2006,7 @@ mod tests {
             without_firebase_crashlytics: true,
             ..Default::default()
         };
-        let error = super::sources(&bundle, "App", None, crashlytics_disabled)
+        let error = super::sources(&bundle, Some("App"), None, crashlytics_disabled)
             .err()
             .unwrap()
             .to_string();
@@ -1986,7 +2016,7 @@ mod tests {
             without_firebase_analytics: true,
             without_firebase_crashlytics: true,
         };
-        let input = super::sources(&bundle, "App", None, telemetry_disabled).unwrap();
+        let input = super::sources(&bundle, Some("App"), None, telemetry_disabled).unwrap();
         assert_eq!(
             input.app.dependencies,
             ["FirebaseAnalytics", "FirebaseCrashlytics"]
@@ -1995,7 +2025,7 @@ mod tests {
 
         project["objects"]["CoreExtension"]["path"] = json!("FirebaseCore.framework");
         fs::write(&pbxproj, project.to_string()).unwrap();
-        let error = super::sources(&bundle, "App", None, telemetry_disabled)
+        let error = super::sources(&bundle, Some("App"), None, telemetry_disabled)
             .err()
             .unwrap()
             .to_string();

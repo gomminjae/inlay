@@ -500,7 +500,7 @@ mod tests {
     fn imports_a_shared_host_tool_and_keeps_flags_on_their_consumers() {
         let sources = sources(
             &fixture(),
-            "MacroPreview",
+            Some("MacroPreview"),
             None,
             XcodePreviewOptions::default(),
         )

@@ -45,16 +45,18 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>] [--json]\n       inlay targets <Xcode project or workspace>\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nUse --without-firebase-crashlytics to disable Firebase Crashlytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay run [source] [port] [--target <name>] [--open]\n       inlay build <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>] [--json]\n       inlay targets <Xcode project or workspace>\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nRun without a source to preview the current directory and open a browser.\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nUse --without-firebase-crashlytics to disable Firebase Crashlytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS).";
     const SERVE_PREVIEW: &str = r#"
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
-import runpy
 import shutil
 import signal
 import sys
 import threading
+import webbrowser
 
-directory, port = sys.argv[1:3]
+directory, port, size, open_preview = sys.argv[1:]
 
 def stop(_signal, _frame):
     raise SystemExit(0)
@@ -66,8 +68,15 @@ def stop_when_parent_exits():
 try:
     signal.signal(signal.SIGTERM, stop)
     threading.Thread(target=stop_when_parent_exits, daemon=True).start()
-    sys.argv = ["http.server", "--bind", "127.0.0.1", "--directory", directory, port]
-    runpy.run_module("http.server", run_name="__main__")
+    handler = partial(SimpleHTTPRequestHandler, directory=directory)
+    with ThreadingHTTPServer(("127.0.0.1", int(port)), handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/?app=ios"
+        print(f"Preview: {url} ({size} bytes of app Wasm)")
+        if open_preview == "open":
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        server.serve_forever()
+except KeyboardInterrupt:
+    pass
 finally:
     shutil.rmtree(directory, ignore_errors=True)
 "#;
@@ -369,7 +378,7 @@ finally:
     }
 
     pub fn run() -> Result<ExitCode> {
-        let mut arguments = env::args_os().skip(1);
+        let mut arguments = env::args_os().skip(1).peekable();
         let operation = arguments.next().ok_or(USAGE)?;
         if operation == "--help" || operation == "-h" {
             println!("{USAGE}");
@@ -409,8 +418,17 @@ finally:
                 ExitCode::FAILURE
             });
         }
-        let source = PathBuf::from(arguments.next().ok_or(USAGE)?);
+        let mut source = if operation == "run"
+            && arguments
+                .peek()
+                .is_none_or(|arg| arg.to_string_lossy().starts_with("--"))
+        {
+            None
+        } else {
+            Some(PathBuf::from(arguments.next().ok_or(USAGE)?))
+        };
         if operation == "targets" {
+            let source = source.ok_or(USAGE)?;
             if arguments.next().is_some() || !is_xcode_input(&source) {
                 return Err(
                     "Usage: inlay targets <project.xcodeproj|workspace.xcworkspace>".into(),
@@ -432,6 +450,7 @@ finally:
         let mut target = None;
         let mut target_project = None;
         let mut json_report = false;
+        let mut open_preview = false;
         let mut static_kingfisher = false;
         let mut xcode_options = XcodePreviewOptions::default();
         while let Some(argument) = arguments.next() {
@@ -448,6 +467,7 @@ finally:
                                 && name != "--json"
                                 && name != "--target"
                                 && name != "--target-project"
+                                && name != "--open"
                                 && name != "--static-kingfisher"
                                 && name != "--without-firebase-analytics"
                                 && name != "--without-firebase-crashlytics"
@@ -466,12 +486,16 @@ finally:
                 target_project = Some(project);
             } else if argument == "--json" && !json_report {
                 json_report = true;
+            } else if argument == "--open" && operation == "run" {
+                open_preview = true;
             } else if argument == "--static-kingfisher" {
                 static_kingfisher = true;
             } else if argument == "--without-firebase-analytics" {
                 xcode_options.without_firebase_analytics = true;
             } else if argument == "--without-firebase-crashlytics" {
                 xcode_options.without_firebase_crashlytics = true;
+            } else if source.is_none() && !argument.to_string_lossy().starts_with("--") {
+                source = Some(PathBuf::from(argument));
             } else if option.replace(argument).is_some() {
                 return Err(USAGE.into());
             }
@@ -500,11 +524,25 @@ finally:
         } else {
             return Err(USAGE.into());
         };
+        let source = match source {
+            Some(source) => source,
+            None => {
+                open_preview = true;
+                preview_source_in(&env::current_dir()?)?
+            }
+        };
 
         let mut phase = "source";
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
             let input = source.canonicalize()?;
+            if is_xcode_input(&input) && target.is_none() && !matches!(operation, Operation::Run(_))
+            {
+                return Err(
+                    "Pass --target <name> to select an application target in the Xcode input."
+                        .into(),
+                );
+            }
             let selected_project = target_project
                 .as_deref()
                 .map(Path::canonicalize)
@@ -680,12 +718,13 @@ finally:
         let staged_artifact =
             build_browser_assets(&workspace, &preview, &app, &scratch.0, &images, &resources)?;
         drop(scratch);
-        println!("Preview: http://127.0.0.1:{port}/?app=ios ({staged_artifact} bytes of app Wasm)");
         if serve {
             let mut server = Command::new("python3")
                 .args(["-u", "-c", SERVE_PREVIEW])
                 .arg(preview)
                 .arg(port.to_string())
+                .arg(staged_artifact.to_string())
+                .arg(if open_preview { "open" } else { "print" })
                 .stdin(Stdio::piped())
                 .spawn()?;
             // Keep the server's stdin open until the CLI exits.
@@ -694,6 +733,10 @@ finally:
             if !status.success() {
                 return Err(format!("Preview server exited with {status}").into());
             }
+        } else {
+            println!(
+                "Preview: http://127.0.0.1:{port}/?app=ios ({staged_artifact} bytes of app Wasm)"
+            );
         }
         Ok(ExitCode::SUCCESS)
     }
@@ -781,15 +824,10 @@ finally:
         xcode_options: XcodePreviewOptions,
     ) -> Result<Sources> {
         if is_xcode_input(input) {
-            let target = target.ok_or(
-                "Pass --target <name> to select an application target in the Xcode input.",
-            )?;
             #[cfg(target_os = "macos")]
             return xcode::sources(input, target, target_project, xcode_options);
             #[cfg(not(target_os = "macos"))]
-            return Err(
-                format!("Open the Xcode project on macOS to preview target {target:?}.").into(),
-            );
+            return Err("Xcode projects can be previewed on macOS.".into());
         }
         if target.is_some() || target_project.is_some() {
             return Err("--target requires an .xcodeproj or .xcworkspace input.".into());
@@ -918,6 +956,42 @@ finally:
     fn is_xcode_input(path: &Path) -> bool {
         path.extension()
             .is_some_and(|ext| ext == "xcodeproj" || ext == "xcworkspace")
+    }
+
+    fn preview_source_in(directory: &Path) -> Result<PathBuf> {
+        let mut workspaces = Vec::new();
+        let mut projects = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            if is_xcode_input(&path) && path.is_dir() {
+                if path.extension().is_some_and(|ext| ext == "xcworkspace") {
+                    workspaces.push(path);
+                } else {
+                    projects.push(path);
+                }
+            }
+        }
+        let mut candidates = if workspaces.is_empty() {
+            projects
+        } else {
+            workspaces
+        };
+        match candidates.as_slice() {
+            [] => Ok(directory.to_owned()),
+            [path] => Ok(path.clone()),
+            _ => {
+                candidates.sort();
+                let choices = candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>();
+                Err(format!(
+                    "Choose an Xcode input with inlay run <path> --open:\n{}",
+                    choices.join("\n")
+                )
+                .into())
+            }
+        }
     }
     fn is_swift(path: &Path) -> bool {
         path.extension()
@@ -1895,6 +1969,27 @@ let package = Package(
                 String::from_utf8_lossy(&output.stderr)
             )
             .into())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn preview_source_prefers_the_only_workspace_and_reports_ambiguity() {
+            let directory = Scratch::new().unwrap();
+            let project = directory.0.join("App.xcodeproj");
+            let workspace = directory.0.join("App.xcworkspace");
+            assert_eq!(preview_source_in(&directory.0).unwrap(), directory.0);
+            fs::create_dir(&project).unwrap();
+            assert_eq!(preview_source_in(&directory.0).unwrap(), project);
+            fs::create_dir(&workspace).unwrap();
+            assert_eq!(preview_source_in(&directory.0).unwrap(), workspace);
+            fs::create_dir(directory.0.join("Other.xcworkspace")).unwrap();
+            let error = preview_source_in(&directory.0).unwrap_err().to_string();
+            assert!(error.contains("App.xcworkspace"));
+            assert!(error.contains("Other.xcworkspace"));
         }
     }
 }
